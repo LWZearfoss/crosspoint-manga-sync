@@ -29,20 +29,22 @@ ALLOWED_IMPORTS: dict[str, set[str]] = {
     "__init__": set(),
     "config": set(),
     "progress": set(),
+    "auth": {"config"},
     "encoder": {"config", "progress"},
     "plugin": {"config", "progress"},
     "state": {"progress"},
     "suwayomi": {"config", "encoder", "progress", "state"},
-    "app": {"config", "encoder", "plugin", "progress", "state", "suwayomi"},
+    "app": {"auth", "config", "encoder", "plugin", "progress", "state", "suwayomi"},
 }
 
 MAX_MODULE_LINES: dict[str, int] = {
-    "app": 800,
+    "app": 860,
     "state": 760,
     "suwayomi": 660,
     "progress": 560,
     "plugin": 300,
     "config": 220,
+    "auth": 180,
     "encoder": 180,
     "__init__": 40,
 }

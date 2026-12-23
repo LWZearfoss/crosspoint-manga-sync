@@ -20,6 +20,17 @@ from typing import Annotated, Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 
+from crosspoint_manga_sync.auth import (
+    MAX_LOGIN_BODY_BYTES,
+    SESSION_COOKIE,
+    create_session_token,
+    is_same_origin_header,
+    parse_basic_auth_utf8,
+    parse_login_form,
+    render_login_html,
+    safe_next_path,
+    verify_session_token,
+)
 from crosspoint_manga_sync.config import Settings
 from crosspoint_manga_sync.plugin import build_plugin_zip
 from crosspoint_manga_sync.progress import (
@@ -35,19 +46,14 @@ log = logging.getLogger("crosspoint-manga-sync")
 _AUTH_HEADERS = {"WWW-Authenticate": 'Basic realm="CrossPoint Manga Sync", charset="UTF-8"'}
 
 
-def _parse_basic_auth_utf8(header: str | None) -> tuple[str, str] | None:
-    """Parse RFC 7617 HTTP Basic Authorization header with full UTF-8 support."""
-    if not header:
-        return None
-    scheme, _, param = header.strip().partition(" ")
-    if scheme.lower() != "basic" or not param:
-        return None
-    try:
-        decoded = base64.b64decode(param.strip(), validate=True).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        return None
-    username, sep, password = decoded.partition(":")
-    return (username, password) if sep else None
+class _LoginRedirect(Exception):
+    def __init__(self, next_path: str) -> None:
+        self.next_path = next_path
+
+
+def _is_https_request(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
 
 
 def _require_web_auth(request: Request) -> str:
@@ -59,8 +65,20 @@ def _require_web_auth(request: Request) -> str:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Dashboard disabled: set WEB_PASS (or DISABLE_WEB_AUTH=true behind reverse-proxy auth).",
         )
-    parsed = _parse_basic_auth_utf8(request.headers.get("Authorization"))
+    cookie_tok = request.cookies.get(SESSION_COOKIE)
+    if verify_session_token(cookie_tok, request.app.state.api_secret, cfg):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not is_same_origin_header(
+            request.headers.get("origin"), request.headers.get("host")
+        ):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-origin request rejected")
+        return cfg.web_user
+    auth_hdr = request.headers.get("Authorization")
+    parsed = parse_basic_auth_utf8(auth_hdr)
     if parsed is None:
+        accept = request.headers.get("accept", "").lower()
+        if request.method == "GET" and "text/html" in accept and not auth_hdr:
+            nxt = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+            raise _LoginRedirect(safe_next_path(nxt))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
@@ -172,6 +190,11 @@ def create_app(
     app.state.api_secret = api_secret
     app.state.sync_lock = sync_lock
 
+    @app.exception_handler(_LoginRedirect)
+    async def _handle_login_redirect(_request: Request, exc: _LoginRedirect):
+        q = urllib.parse.quote(exc.next_path, safe="/")
+        return RedirectResponse(f"/login?next={q}" if exc.next_path != "/" else "/login", status_code=303)
+
     def check_secret(token: str) -> None:
         if not secrets.compare_digest(token.encode("utf-8"), api_secret.encode("utf-8")):
             raise HTTPException(status_code=404, detail="Not found")
@@ -212,6 +235,16 @@ def create_app(
             out.append(f"{vol.rel_path}.meta.json")
         return out
 
+    def _cp_clean(text: Any) -> str:
+        """Sanitize single-line CrossPoint UI strings (strips ASCII controls & collapses whitespace)."""
+        safe = "".join(" " if ord(ch) < 32 or ord(ch) == 127 else ch for ch in str(text or ""))
+        return " ".join(safe.split())
+
+    def _cp_join(parts: list[str]) -> str:
+        """Join CrossPoint plain-text details cleanly without newlines (which render as replacement boxes)."""
+        cleaned = [_cp_clean(p) for p in parts if p and _cp_clean(p)]
+        return " | ".join(cleaned)
+
     def series_bundle_item(
         token: str,
         series: SeriesInfo,
@@ -220,14 +253,7 @@ def create_app(
     ) -> dict[str, Any]:
         total_sz = sum(v.size_bytes for v in vols)
         total_ch = sum(v.chapter_count for v in vols)
-        desc_lines = [
-            f"Series: {series.title}",
-            f"Author: {series.author or 'Unknown'}",
-            f"Status: {series.status}",
-            f"Included: {len(vols)} vol ({total_ch} chapters, {_fmt_mb(total_sz)})",
-            "",
-            "Files:",
-        ]
+        file_parts: list[str] = []
         for v in vols:
             owns_reset, tgt_page, tgt_ch = _vol_owns_reset(series, v)
             note = (
@@ -235,15 +261,23 @@ def create_app(
                 if owns_reset and tgt_page is not None
                 else ""
             )
-            desc_lines.append(
-                f"- {v.filename}: Ch {v.chapter_start_label}-{v.chapter_end_label} "
+            file_parts.append(
+                f"{v.filename}: Ch {v.chapter_start_label}-{v.chapter_end_label} "
                 f"({v.page_count}p, {_fmt_mb(v.size_bytes)}){note}"
             )
+        desc_parts = [
+            f"Series: {series.title}",
+            f"Author: {series.author or 'Unknown'}",
+            f"Status: {series.status}",
+            f"Included: {len(vols)} vol ({total_ch} ch, {_fmt_mb(total_sz)})",
+            "Files: " + "; ".join(file_parts) if file_parts else "",
+        ]
+        default_title = f"{series.title} ({len(vols)} vol, {_fmt_mb(total_sz)})"
         return {
             "id": series.slug,
-            "title": title_override or series.title,
-            "author": f"{len(vols)} vol, {total_ch} ch ({_fmt_mb(total_sz)})",
-            "description": "\n".join(desc_lines),
+            "title": _cp_clean(title_override or default_title),
+            "author": _cp_clean(f"{len(vols)} vol, {total_ch} ch ({_fmt_mb(total_sz)})"),
+            "description": _cp_join(desc_parts),
             "base": files_base_url(token),
             "files": bundle_files_for_volumes([(series, v) for v in vols]),
         }
@@ -251,21 +285,25 @@ def create_app(
     def volume_bundle_item(token: str, series: SeriesInfo, vol: VolumeInfo, synced: bool) -> dict[str, Any]:
         badge = " [Synced]" if synced else " [New]"
         owns_reset, tgt_page, tgt_ch = _vol_owns_reset(series, vol)
-        remap_line = (
-            f"\nProgress: reverts to first page of {tgt_ch or 'chapter'} (p.{tgt_page + 1})"
+        remap_part = (
+            f"Progress: reverts to first page of {tgt_ch or 'chapter'} (p.{tgt_page + 1})"
             if owns_reset and tgt_page is not None
             else ""
         )
+        sz_label = _fmt_mb(vol.size_bytes)
         return {
             "id": f"{series.slug}_v{vol.vol_num:02d}",
-            "title": f"Vol {vol.vol_num:02d} (Ch {vol.chapter_start_label}-{vol.chapter_end_label}){badge}",
-            "author": f"{vol.chapter_count} ch, {vol.page_count}p ({_fmt_mb(vol.size_bytes)})",
-            "description": (
-                f"{series.title} - Vol {vol.vol_num:02d}\n"
-                f"Chapters {vol.chapter_start_label} to {vol.chapter_end_label} ({vol.chapter_count} chapters)\n"
-                f"Pages: {vol.page_count} ({cfg.xtc_width}x{cfg.xtc_height} {cfg.format_label})\n"
-                f"Size: {_fmt_mb(vol.size_bytes)}\n"
-                f"Saved to: /Manga/{vol.rel_path}{remap_line}"
+            "title": _cp_clean(f"Vol {vol.vol_num:02d} (Ch {vol.chapter_start_label}-{vol.chapter_end_label}, {sz_label}){badge}"),
+            "author": _cp_clean(f"{vol.chapter_count} ch, {vol.page_count}p ({sz_label})"),
+            "description": _cp_join(
+                [
+                    f"{series.title} - Vol {vol.vol_num:02d}",
+                    f"Chapters {vol.chapter_start_label} to {vol.chapter_end_label} ({vol.chapter_count} ch)",
+                    f"Pages: {vol.page_count} ({cfg.xtc_width}x{cfg.xtc_height} {cfg.format_label})",
+                    f"Size: {sz_label}",
+                    f"Saved to: /Manga/{vol.rel_path}",
+                    remap_part,
+                ]
             ),
             "base": files_base_url(token),
             "files": bundle_files_for_volumes([(series, vol)]),
@@ -285,7 +323,7 @@ def create_app(
             lists.append(
                 {
                     "id": series.slug,
-                    "title": f"{series.title}{tag}",
+                    "title": _cp_clean(f"{series.title}{tag}"),
                     "url": f"{public_base}/s/{token}/series/{urllib.parse.quote(series.slug)}?page={{page}}&limit={{limit}}",
                 }
             )
@@ -314,22 +352,32 @@ def create_app(
                     else ""
                 )
                 all_pending_desc.append(
-                    f"- {series.title} / {vol.filename} "
+                    f"{series.title} / {vol.filename} "
                     f"(Ch {vol.chapter_start_label}-{vol.chapter_end_label}, {_fmt_mb(vol.size_bytes)}){note}"
                 )
-            per_series_items.append(series_bundle_item(token, series, pending, title_override=f"Update: {series.title}"))
+            pend_mb = _fmt_mb(sum(v.size_bytes for v in pending))
+            per_series_items.append(
+                series_bundle_item(
+                    token,
+                    series,
+                    pending,
+                    title_override=f"Update: {series.title} ({len(pending)} vol, {pend_mb})",
+                )
+            )
 
         items: list[dict[str, Any]] = []
         if all_pending_pairs:
             items.append(
                 {
                     "id": "sync-all-updates",
-                    "title": f"Sync All Updates ({len(all_pending_pairs)} vol)",
-                    "author": f"{len(per_series_items)} series, {_fmt_mb(all_pending_bytes)}",
-                    "description": (
-                        "Downloads only new or updated volumes for your on-device series.\n"
-                        "Append-only growth keeps your exact page; changed volumes revert to your active chapter's first page.\n\n"
-                        + "\n".join(all_pending_desc)
+                    "title": _cp_clean(f"Sync All Updates ({len(all_pending_pairs)} vol, {_fmt_mb(all_pending_bytes)})"),
+                    "author": _cp_clean(f"{len(per_series_items)} series, {_fmt_mb(all_pending_bytes)}"),
+                    "description": _cp_join(
+                        [
+                            "Downloads new or updated volumes for your on-device series.",
+                            "Append-only growth keeps your exact page; changed volumes revert to your active chapter's first page.",
+                            "Files: " + "; ".join(all_pending_desc),
+                        ]
                     ),
                     "base": files_base_url(token),
                     "files": bundle_files_for_volumes(all_pending_pairs),
@@ -347,7 +395,12 @@ def create_app(
             if not state.is_tracked(series):
                 continue
             pending = state.pending_volumes_for_series(series)
-            label = f"{series.title} ({len(pending)} new)" if pending else series.title
+            tot_mb = _fmt_mb(sum(v.size_bytes for v in series.volumes))
+            label = (
+                f"{series.title} ({len(pending)} new, {tot_mb})"
+                if pending
+                else f"{series.title} ({len(series.volumes)} vol, {tot_mb})"
+            )
             items.append(series_bundle_item(token, series, series.volumes, title_override=label))
         return _paginate(items, page, limit)
 
@@ -360,7 +413,8 @@ def create_app(
                 continue
             pending = state.pending_volumes_for_series(series)
             pick = pending[0] if pending else series.volumes[0]
-            suffix = f" ({Path(pick.filename).stem})" if len(series.volumes) > 1 else ""
+            pick_mb = _fmt_mb(pick.size_bytes)
+            suffix = f" ({Path(pick.filename).stem}, {pick_mb})" if len(series.volumes) > 1 else f" ({pick_mb})"
             items.append(series_bundle_item(token, series, [pick], title_override=f"{series.title}{suffix}"))
         return _paginate(items, page, limit)
 
@@ -374,8 +428,14 @@ def create_app(
         items: list[dict[str, Any]] = []
         pending = state.pending_volumes_for_series(series)
         if state.is_tracked(series) and pending and len(pending) < len(series.volumes):
+            pend_mb = _fmt_mb(sum(v.size_bytes for v in pending))
             items.append(
-                series_bundle_item(token, series, pending, title_override=f"Sync New Only ({len(pending)} vol)")
+                series_bundle_item(
+                    token,
+                    series,
+                    pending,
+                    title_override=f"Sync New Only ({len(pending)} vol, {pend_mb})",
+                )
             )
         if len(series.volumes) > 1:
             total_mb = _fmt_mb(sum(v.size_bytes for v in series.volumes))
@@ -608,7 +668,8 @@ def create_app(
         )
 
     @app.get("/", response_class=HTMLResponse)
-    async def dashboard(_: Annotated[str, Depends(_require_web_auth)]):
+    async def dashboard(_: Annotated[str, Depends(_require_web_auth)], response: Response):
+        response.headers["Cache-Control"] = "no-store"
         rows = []
         for series in state.list_series():
             tracked = state.is_tracked(series)
@@ -660,6 +721,11 @@ def create_app(
             if cfg.suwayomi_public_url
             else ""
         )
+        logout_btn = (
+            '<form method="post" action="/logout" style="margin:0 0 0 auto"><button type="submit">Sign Out</button></form>'
+            if not cfg.disable_web_auth
+            else ""
+        )
 
         return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -682,12 +748,75 @@ small{{color:#9aa0a6}}
   <form method="post" action="/sync-now" style="margin:0"><button class="primary" type="submit">Scan &amp; Convert Now</button></form>
   <a class="btn" href="/plugin.zip">Download CrossPoint Plugin (.zip)</a>
   {suwayomi_btn}
+  {logout_btn}
 </div>
 <table>
   <thead><tr><th>Series</th><th>Device Status</th><th>Volumes ({html.escape(cfg.vol_ext.upper().lstrip('.'))})</th><th>Action</th></tr></thead>
   <tbody>{table_body}</tbody>
 </table>
 </body></html>"""
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request, next: str = "/"):
+        if cfg.disable_web_auth:
+            return RedirectResponse("/", status_code=303)
+        if not cfg.web_pass:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Dashboard disabled: set WEB_PASS (or DISABLE_WEB_AUTH=true behind reverse-proxy auth).",
+            )
+        nxt = safe_next_path(next)
+        if verify_session_token(request.cookies.get(SESSION_COOKIE), api_secret, cfg):
+            return RedirectResponse(nxt, status_code=303)
+        return HTMLResponse(
+            render_login_html(cfg.device_name, nxt, ttl_days=cfg.session_ttl_days),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/login")
+    async def login_submit(request: Request):
+        if cfg.disable_web_auth:
+            return RedirectResponse("/", status_code=303)
+        if not cfg.web_pass:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Dashboard disabled")
+        cl_hdr = request.headers.get("content-length")
+        if cl_hdr and cl_hdr.isdigit() and int(cl_hdr) > MAX_LOGIN_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Login payload too large")
+        buf = bytearray()
+        async for chunk in request.stream():
+            buf.extend(chunk)
+            if len(buf) > MAX_LOGIN_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Login payload too large")
+        username, password, nxt = parse_login_form(bytes(buf))
+        ok_u = secrets.compare_digest(username.encode("utf-8"), cfg.web_user.encode("utf-8"))
+        ok_p = secrets.compare_digest(password.encode("utf-8"), cfg.web_pass.encode("utf-8"))
+        if not (ok_u and ok_p):
+            return HTMLResponse(
+                render_login_html(cfg.device_name, nxt, error="Invalid username or password.", ttl_days=cfg.session_ttl_days),
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                headers={"Cache-Control": "no-store"},
+            )
+        resp = RedirectResponse(nxt, status_code=303)
+        resp.set_cookie(
+            SESSION_COOKIE,
+            create_session_token(api_secret, cfg),
+            max_age=max(1, cfg.session_ttl_days) * 86_400,
+            httponly=True,
+            secure=_is_https_request(request),
+            samesite="lax",
+            path="/",
+        )
+        return resp
+
+    @app.post("/logout")
+    async def logout_submit(request: Request):
+        if not is_same_origin_header(request.headers.get("origin"), request.headers.get("host")):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cross-origin request rejected")
+        resp = RedirectResponse("/login", status_code=303)
+        resp.delete_cookie(
+            SESSION_COOKIE, path="/", httponly=True, secure=_is_https_request(request), samesite="lax"
+        )
+        return resp
 
     @app.post("/sync-now")
     async def web_sync_now(_: Annotated[str, Depends(_require_web_auth)]):

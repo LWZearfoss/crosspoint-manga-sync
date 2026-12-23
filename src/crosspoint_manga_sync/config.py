@@ -29,10 +29,11 @@ class Settings:
     suwayomi_pass: str = ""
     suwayomi_public_url: str = ""
 
-    # Web dashboard Basic Auth & external URL (embedded in generated CrossPoint plugin)
+    # Web dashboard session/Basic Auth & external URL (embedded in generated CrossPoint plugin)
     web_user: str = "admin"
     web_pass: str = ""
     disable_web_auth: bool = False
+    session_ttl_days: int = 30
     public_url: str = "http://localhost:8090"
 
     # Display labels for dashboard and CrossPoint plugin
@@ -119,6 +120,7 @@ class Settings:
             web_user=src.get("WEB_USER", "admin"),
             web_pass=src.get("WEB_PASS", suwayomi_pass),
             disable_web_auth=_env_bool(src, "DISABLE_WEB_AUTH", False),
+            session_ttl_days=max(1, min(365, int(src.get("SESSION_TTL_DAYS", "30")))),
             public_url=src.get("PUBLIC_URL", "http://localhost:8090").rstrip("/"),
             device_name=src.get("DEVICE_NAME", "CrossPoint").strip() or "CrossPoint",
             plugin_author=src.get("PLUGIN_AUTHOR", "CrossPoint Manga Sync").strip() or "CrossPoint Manga Sync",
