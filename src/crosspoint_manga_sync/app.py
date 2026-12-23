@@ -415,16 +415,9 @@ small{{color:#9aa0a6}}
     return app
 
 
-def _default_app() -> FastAPI:
-    return create_app()
-
-
 def run_cli() -> None:
     import uvicorn
 
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8090"))
-    uvicorn.run("crosspoint_manga_sync.app:app", host=host, port=port)
-
-
-app = _default_app()
+    uvicorn.run("crosspoint_manga_sync.app:create_app", factory=True, host=host, port=port)
