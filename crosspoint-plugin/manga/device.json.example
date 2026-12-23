@@ -1,0 +1,49 @@
+{
+  "title": "Manga Sync",
+  "description": "Download & sync manga volumes over Wi-Fi.",
+  "author": "CrossPoint Manga Sync",
+  "version": "1.0.0",
+  "browse": {
+    "format": "json",
+    "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/updates?page={page}&limit={limit}",
+    "items": "items",
+    "fields": {
+      "title": "title",
+      "author": "author",
+      "id": "id",
+      "description": "description"
+    },
+    "page_size": 8,
+    "lists": [
+      {
+        "title": "Sync New Updates",
+        "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/updates?page={page}&limit={limit}"
+      },
+      {
+        "title": "On-Device Series",
+        "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/on-device?page={page}&limit={limit}"
+      },
+      {
+        "title": "Browse All Series",
+        "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/all-series?page={page}&limit={limit}"
+      }
+    ],
+    "lists_url": "https://manga-sync.example.com/s/YOUR_API_SECRET/lists",
+    "lists_items": "lists",
+    "lists_fields": {
+      "title": "title",
+      "id": "id",
+      "url": "url"
+    },
+    "search": {
+      "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/search?q={query}&page={page}&limit={limit}"
+    }
+  },
+  "download": {
+    "bundle": {
+      "base": "base",
+      "files": "files",
+      "subdir": "Manga"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+services:
+  suwayomi:
+    image: ghcr.io/suwayomi/suwayomi-server:stable
+    container_name: suwayomi
+    environment:
+      - TZ=UTC
+      - DOWNLOAD_AS_CBZ=true
+    volumes:
+      - ./suwayomi-data:/home/suwayomi/.local/share/Tachidesk
+      - ./manga-data/downloads:/home/suwayomi/.local/share/Tachidesk/downloads
+    ports:
+      - "4567:4567"
+    restart: unless-stopped
+
+  crosspoint-manga-sync:
+    build: .
+    container_name: crosspoint-manga-sync
+    env_file:
+      - .env
+    volumes:
+      - ./config:/config
+      - ./manga-data:/data/media/manga
+    ports:
+      - "8090:8090"
+    depends_on:
+      - suwayomi
+    restart: unless-stopped
