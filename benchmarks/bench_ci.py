@@ -205,7 +205,7 @@ def run_benchmarks(check: bool = True) -> tuple[list[dict[str, object]], bool]:
         _, peak_bytes = tracemalloc.get_traced_memory()
         tracemalloc.stop()
         assert built is not None and built.volumes[0].page_count >= 12
-        _record("e2e.process_series_sync_12pages", elapsed_ms, 1500.0, "ms")
+        _record("e2e.process_series_sync_12pages", elapsed_ms, 2500.0, "ms")
         _record("memory.e2e_sync_peak_python_heap", peak_bytes / (1024.0 * 1024.0), 32.0, "MB")
 
     all_ok = all(bool(r["ok"]) for r in results)

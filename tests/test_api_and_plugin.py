@@ -68,9 +68,9 @@ def test_dashboard_auth_fail_closed_and_plugin_zip(tmp_path: Path):
             names = set(zf.namelist())
             assert {"manga/manifest.json", "manga/device.json", "manga/plugin.js", "manga/README.md"} <= names
             man = json.loads(zf.read("manga/manifest.json"))
-            assert man["version"] == "2.1.0"
+            assert man["version"] == "2.1.1"
             dev = json.loads(zf.read("manga/device.json"))
-            assert dev["version"] == "2.1.0"
+            assert dev["version"] == "2.1.1"
             assert f"https://sync.example.com/s/{secret}/updates" in dev["browse"]["url"]
             assert dev["download"]["bundle"]["subdir"] == "Manga"
             evs = dev["events"]
@@ -269,9 +269,10 @@ def test_persistent_session_cookie_login_and_suwayomi_jwt_fallback(tmp_path: Pat
             )
         if auth in ("Bearer tok-1", "Bearer tok-2", "Bearer tok-3", "Bearer tok-ref"):
             if mode in ("ref_null", "ref_html") and auth == "Bearer tok-1":
-                return httpx.Response(401, text="Expired")
+                return httpx.Response(200, json={"errors": [{"message": "Exception while fetching data (/mangas) : Unauthorized"}]})
             return httpx.Response(200, json={"data": {"mangas": {"nodes": [{"id": 1, "title": auth}]}}})
-        return httpx.Response(401, text="Unauthorized")
+        # Mirror Suwayomi UI_LOGIN real behavior: HTTP 200 with GraphQL Unauthorized error!
+        return httpx.Response(200, json={"errors": [{"message": "UnauthorizedException: Unauthorized"}]})
 
     real_async_client = httpx.AsyncClient
 

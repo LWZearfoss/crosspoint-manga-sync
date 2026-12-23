@@ -1,4 +1,4 @@
-Manga Sync CrossPoint Plugin (v2.1.0)
+Manga Sync CrossPoint Plugin (v2.1.1)
 
 The easiest installation method is to download the pre-configured plugin bundle
 directly from your running server dashboard (`GET /plugin.zip`) and extract its

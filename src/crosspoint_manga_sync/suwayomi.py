@@ -42,28 +42,12 @@ log = logging.getLogger("crosspoint-manga-sync")
 SUPPORTED_CHAPTER_EXTS = (".cbz", ".zip", ".epub", ".cbr", ".pdf")
 
 SUWAYOMI_QUERY = """
-{
-  mangas(condition: { inLibrary: true }) {
-    nodes {
-      id
-      title
-      author
-      status
-      source { id name displayName }
-      categories { nodes { id name } }
-      chapters {
-        nodes {
-          id
-          name
-          chapterNumber
-          sourceOrder
-          isDownloaded
-          scanlator
-        }
-      }
-    }
-  }
-}
+{ mangas(condition: { inLibrary: true }) { nodes {
+  id title author status
+  source { id name displayName }
+  categories { nodes { id name } }
+  chapters { nodes { id name chapterNumber sourceOrder isDownloaded scanlator } }
+} } }
 """
 
 
@@ -90,27 +74,22 @@ def _suwayomi_cache_key(settings: Settings) -> tuple[str, str, str]:
 
 async def _acquire_suwayomi_jwt(client: httpx.AsyncClient, settings: Settings) -> str | None:
     """Authenticate against Suwayomi `UI_LOGIN` GraphQL auth (refreshing before full re-login)."""
-    key = _suwayomi_cache_key(settings)
-    gql_url = f"{settings.suwayomi_url}/api/graphql"
+    key, gql_url = _suwayomi_cache_key(settings), f"{settings.suwayomi_url}/api/graphql"
     cached = _SUWAYOMI_TOKENS.get(key)
     if cached and cached[1]:
         r_ref = await client.post(gql_url, json={"query": _SUWAYOMI_REFRESH_Q, "variables": {"refreshToken": cached[1]}})
-        if r_ref.status_code == 200:
-            body = _safe_json_dict(r_ref) or {}
-            ref_obj = (body.get("data") or {}).get("refreshToken") if isinstance(body.get("data"), dict) else None
-            tok = ref_obj.get("accessToken") if isinstance(ref_obj, dict) else None
-            if tok:
-                _SUWAYOMI_TOKENS[key] = (tok, cached[1])
-                return tok
+        body = (_safe_json_dict(r_ref) or {}) if r_ref.status_code == 200 else {}
+        ref_obj = (body.get("data") or {}).get("refreshToken") if isinstance(body.get("data"), dict) else None
+        tok = ref_obj.get("accessToken") if isinstance(ref_obj, dict) else None
+        if tok:
+            _SUWAYOMI_TOKENS[key] = (tok, cached[1])
+            return tok
 
     r_log = await client.post(
         gql_url,
         json={"query": _SUWAYOMI_LOGIN_Q, "variables": {"username": settings.suwayomi_user, "password": settings.suwayomi_pass}},
     )
-    if r_log.status_code != 200:
-        _SUWAYOMI_TOKENS.pop(key, None)
-        return None
-    body = _safe_json_dict(r_log) or {}
+    body = (_safe_json_dict(r_log) or {}) if r_log.status_code == 200 else {}
     log_obj = (body.get("data") or {}).get("login") if isinstance(body.get("data"), dict) else None
     access_tok = (log_obj.get("accessToken") or "") if isinstance(log_obj, dict) else ""
     refresh_tok = (log_obj.get("refreshToken") or "") if isinstance(log_obj, dict) else ""
@@ -121,11 +100,19 @@ async def _acquire_suwayomi_jwt(client: httpx.AsyncClient, settings: Settings) -
     return None
 
 
+def _is_graphql_unauthorized(resp: httpx.Response, payload: dict[str, Any] | None) -> bool:
+    if resp.status_code == 401:
+        return True
+    errs = payload.get("errors") if isinstance(payload, dict) else None
+    return isinstance(errs, list) and any(
+        isinstance(e, dict) and "unauthorized" in str(e.get("message") or "").lower() for e in errs
+    )
+
+
 async def fetch_suwayomi_mangas(settings: Settings) -> list[dict[str, Any]]:
     if not settings.suwayomi_url:
         return []
-    gql_url = f"{settings.suwayomi_url}/api/graphql"
-    key = _suwayomi_cache_key(settings)
+    gql_url, key = f"{settings.suwayomi_url}/api/graphql", _suwayomi_cache_key(settings)
     has_creds = bool(settings.suwayomi_user or settings.suwayomi_pass)
     basic_hdr = (
         f"Basic {base64.b64encode(f'{settings.suwayomi_user}:{settings.suwayomi_pass}'.encode()).decode()}"
@@ -139,14 +126,16 @@ async def fetch_suwayomi_mangas(settings: Settings) -> list[dict[str, Any]]:
 
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(gql_url, json={"query": SUWAYOMI_QUERY}, headers=headers)
-        if resp.status_code == 401 and has_creds:
+        payload = _safe_json_dict(resp)
+        if has_creds and _is_graphql_unauthorized(resp, payload):
             tok = await _acquire_suwayomi_jwt(client, settings)
             if tok:
                 resp = await client.post(gql_url, json={"query": SUWAYOMI_QUERY}, headers={"Authorization": f"Bearer {tok}"})
             elif used_bearer and basic_hdr:
                 resp = await client.post(gql_url, json={"query": SUWAYOMI_QUERY}, headers={"Authorization": basic_hdr})
+            payload = _safe_json_dict(resp)
         resp.raise_for_status()
-        payload = _safe_json_dict(resp) or {}
+        payload = payload or {}
         if "errors" in payload:
             raise RuntimeError(f"Suwayomi GraphQL error: {payload['errors']}")
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
