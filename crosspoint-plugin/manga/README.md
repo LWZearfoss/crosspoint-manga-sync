@@ -1,8 +1,17 @@
-Manga Sync CrossPoint Plugin
+Manga Sync CrossPoint Plugin (v2.0.0)
 
 The easiest installation method is to download the pre-configured plugin bundle
 directly from your running server dashboard (`GET /plugin.zip`) and extract its
-`manga/` directory into `/plugins/manga/` on your CrossPoint SD card.
+`manga/` directory (`manifest.json`, `device.json`, `plugin.js`, `README.md`)
+into `/plugins/manga/` on your CrossPoint SD card.
+
+Chapter-progress sync:
+- Each downloaded volume ships with a `<book>.meta.json` sidecar so CrossPoint
+  reports reading progress (`reader.session`, `reader.exit`, `sleep.enter`).
+- Append-only volume updates preserve your exact page automatically.
+- Layout or volume-boundary changes automatically revert `progress.bin` to the
+  first page of your active chapter via `book.downloaded` + `/progress-bin`
+  (and the bundled companion `plugin.js` for multi-volume bundles).
 
 Manual setup:
 1. Copy `device.json.example` to `device.json`.

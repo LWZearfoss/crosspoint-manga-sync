@@ -1,10 +1,14 @@
-"""FastAPI application factory: CrossPoint Plugin API + authenticated Web Dashboard."""
+"""FastAPI application factory: CrossPoint Plugin API, Chapter-Progress Sync, & Web Dashboard."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import html
+import json
 import logging
+import math
 import os
 import secrets
 import time
@@ -15,22 +19,38 @@ from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from crosspoint_manga_sync.config import Settings
 from crosspoint_manga_sync.plugin import build_plugin_zip
+from crosspoint_manga_sync.progress import (
+    VolumeSnapshot,
+    encode_progress_bin,
+    rel_path_from_book_path,
+)
 from crosspoint_manga_sync.state import SeriesInfo, SyncState, VolumeInfo, load_or_create_secret
 from crosspoint_manga_sync.suwayomi import run_sync_once
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("crosspoint-manga-sync")
-_HTTP_BASIC = HTTPBasic(auto_error=False)
+_AUTH_HEADERS = {"WWW-Authenticate": 'Basic realm="CrossPoint Manga Sync", charset="UTF-8"'}
 
 
-def _require_web_auth(
-    request: Request,
-    creds: Annotated[HTTPBasicCredentials | None, Depends(_HTTP_BASIC)],
-) -> str:
+def _parse_basic_auth_utf8(header: str | None) -> tuple[str, str] | None:
+    """Parse RFC 7617 HTTP Basic Authorization header with full UTF-8 support."""
+    if not header:
+        return None
+    scheme, _, param = header.strip().partition(" ")
+    if scheme.lower() != "basic" or not param:
+        return None
+    try:
+        decoded = base64.b64decode(param.strip(), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    username, sep, password = decoded.partition(":")
+    return (username, password) if sep else None
+
+
+def _require_web_auth(request: Request) -> str:
     cfg: Settings = request.app.state.settings
     if cfg.disable_web_auth:
         return "anonymous"
@@ -39,21 +59,23 @@ def _require_web_auth(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Dashboard disabled: set WEB_PASS (or DISABLE_WEB_AUTH=true behind reverse-proxy auth).",
         )
-    if creds is None:
+    parsed = _parse_basic_auth_utf8(request.headers.get("Authorization"))
+    if parsed is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required",
-            headers={"WWW-Authenticate": 'Basic realm="CrossPoint Manga Sync"'},
+            headers=_AUTH_HEADERS,
         )
-    ok_u = secrets.compare_digest(creds.username, cfg.web_user)
-    ok_p = secrets.compare_digest(creds.password, cfg.web_pass)
+    username, password = parsed
+    ok_u = secrets.compare_digest(username.encode("utf-8"), cfg.web_user.encode("utf-8"))
+    ok_p = secrets.compare_digest(password.encode("utf-8"), cfg.web_pass.encode("utf-8"))
     if not (ok_u and ok_p):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid credentials",
-            headers={"WWW-Authenticate": 'Basic realm="CrossPoint Manga Sync"'},
+            headers=_AUTH_HEADERS,
         )
-    return creds.username
+    return username
 
 
 def _fmt_mb(size_bytes: int) -> str:
@@ -66,6 +88,54 @@ def _paginate(items: list[dict[str, Any]], page: int, limit: int) -> dict[str, A
     limit = max(1, min(16, limit))
     start = (page - 1) * limit
     return {"items": items[start : start + limit]}
+
+
+_MAX_EVENT_BODY_BYTES = 16_384
+_SERVABLE_VOLUME_EXTS = (".xtc", ".xtch")
+
+
+def _parse_optional_float(val: Any) -> float | None:
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        out = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _parse_optional_int(val: Any) -> int | None:
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(f):
+        return None
+    return int(f)
+
+
+def _is_safe_rel_path(rel_clean: str) -> bool:
+    if not rel_clean or ".." in rel_clean or "\\" in rel_clean or "\x00" in rel_clean:
+        return False
+    if any(ord(ch) < 32 for ch in rel_clean):
+        return False
+    parts = rel_clean.split("/")
+    return len(parts) == 2 and all(p and p not in (".", "..") and not p.startswith(".") for p in parts)
+
+
+async def _read_bounded_json_dict(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if len(raw) > _MAX_EVENT_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Event payload too large")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON") from None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Payload must be a JSON object")
+    return body
 
 
 def create_app(
@@ -103,11 +173,44 @@ def create_app(
     app.state.sync_lock = sync_lock
 
     def check_secret(token: str) -> None:
-        if not secrets.compare_digest(token, api_secret):
+        if not secrets.compare_digest(token.encode("utf-8"), api_secret.encode("utf-8")):
             raise HTTPException(status_code=404, detail="Not found")
 
+    public_base = cfg.public_url.rstrip("/")
+
     def files_base_url(token: str) -> str:
-        return f"{cfg.public_url}/s/{token}/files/"
+        return f"{public_base}/s/{token}/files/"
+
+    def _vol_owns_reset(series: SeriesInfo, vol: VolumeInfo) -> tuple[bool, int | None, str]:
+        pending = state.get_pending_progress_reset(vol.rel_path, signature=vol.signature)
+        if pending is not None:
+            return True, pending.target_page, pending.target_chapter
+        remap = state.remap_for_volume(series, vol)
+        if remap.needs_reset and remap.target_rel_path == vol.rel_path and remap.target_page is not None:
+            return True, remap.target_page, remap.target_chapter
+        return False, None, ""
+
+    def _vol_reset_priority(series: SeriesInfo, vol: VolumeInfo) -> int:
+        """Bundle sort priority: 0=emits progress_dest reset, 1=brand-new page-0 migration, 2=no reset."""
+        owns, target_page, _ = _vol_owns_reset(series, vol)
+        if not owns or target_page is None:
+            return 2
+        if target_page == 0 and state.get_pending_progress_reset(vol.rel_path, signature=vol.signature) is None and not state.has_synced_volume(vol.rel_path):
+            return 1
+        return 0
+
+    def bundle_files_for_volumes(series_vol_pairs: list[tuple[SeriesInfo, VolumeInfo]]) -> list[str]:
+        """Build CrossPoint bundle `files` list including `.meta.json` sidecars, placing any volume
+        that directly owns a chapter-start progress reset FIRST so `book.downloaded` fires on it."""
+        prioritized = sorted(
+            series_vol_pairs,
+            key=lambda sv: _vol_reset_priority(sv[0], sv[1]),
+        )
+        out: list[str] = []
+        for _, vol in prioritized:
+            out.append(vol.rel_path)
+            out.append(f"{vol.rel_path}.meta.json")
+        return out
 
     def series_bundle_item(
         token: str,
@@ -124,21 +227,35 @@ def create_app(
             f"Included: {len(vols)} vol ({total_ch} chapters, {_fmt_mb(total_sz)})",
             "",
             "Files:",
-        ] + [
-            f"- {v.filename}: Ch {v.chapter_start_label}-{v.chapter_end_label} ({v.page_count}p, {_fmt_mb(v.size_bytes)})"
-            for v in vols
         ]
+        for v in vols:
+            owns_reset, tgt_page, tgt_ch = _vol_owns_reset(series, v)
+            note = (
+                f" [Progress -> start of {tgt_ch or 'chapter'} p.{tgt_page + 1}]"
+                if owns_reset and tgt_page is not None
+                else ""
+            )
+            desc_lines.append(
+                f"- {v.filename}: Ch {v.chapter_start_label}-{v.chapter_end_label} "
+                f"({v.page_count}p, {_fmt_mb(v.size_bytes)}){note}"
+            )
         return {
             "id": series.slug,
             "title": title_override or series.title,
             "author": f"{len(vols)} vol, {total_ch} ch ({_fmt_mb(total_sz)})",
             "description": "\n".join(desc_lines),
             "base": files_base_url(token),
-            "files": [v.rel_path for v in vols],
+            "files": bundle_files_for_volumes([(series, v) for v in vols]),
         }
 
     def volume_bundle_item(token: str, series: SeriesInfo, vol: VolumeInfo, synced: bool) -> dict[str, Any]:
         badge = " [Synced]" if synced else " [New]"
+        owns_reset, tgt_page, tgt_ch = _vol_owns_reset(series, vol)
+        remap_line = (
+            f"\nProgress: reverts to first page of {tgt_ch or 'chapter'} (p.{tgt_page + 1})"
+            if owns_reset and tgt_page is not None
+            else ""
+        )
         return {
             "id": f"{series.slug}_v{vol.vol_num:02d}",
             "title": f"Vol {vol.vol_num:02d} (Ch {vol.chapter_start_label}-{vol.chapter_end_label}){badge}",
@@ -148,28 +265,28 @@ def create_app(
                 f"Chapters {vol.chapter_start_label} to {vol.chapter_end_label} ({vol.chapter_count} chapters)\n"
                 f"Pages: {vol.page_count} ({cfg.xtc_width}x{cfg.xtc_height} {cfg.format_label})\n"
                 f"Size: {_fmt_mb(vol.size_bytes)}\n"
-                f"Saved to: /Manga/{vol.rel_path}"
+                f"Saved to: /Manga/{vol.rel_path}{remap_line}"
             ),
             "base": files_base_url(token),
-            "files": [vol.rel_path],
+            "files": bundle_files_for_volumes([(series, vol)]),
         }
 
     @app.get("/health")
     async def health():
-        return {"ok": True, "series_count": len(state.series_map), "syncing": state.syncing}
+        return {"ok": True, "series_count": len(state.list_series()), "syncing": state.syncing}
 
     @app.get("/s/{token}/lists")
     async def cp_dynamic_lists(token: str):
         check_secret(token)
         lists = []
-        for series in sorted(state.series_map.values(), key=lambda x: x.title.lower()):
+        for series in state.list_series():
             pending = len(state.pending_volumes_for_series(series)) if state.is_tracked(series) else 0
             tag = f" ({pending} new)" if pending else (" [On Device]" if state.is_tracked(series) else "")
             lists.append(
                 {
                     "id": series.slug,
                     "title": f"{series.title}{tag}",
-                    "url": f"{cfg.public_url}/s/{token}/series/{urllib.parse.quote(series.slug)}?page={{page}}&limit={{limit}}",
+                    "url": f"{public_base}/s/{token}/series/{urllib.parse.quote(series.slug)}?page={{page}}&limit={{limit}}",
                 }
             )
         return {"lists": lists}
@@ -177,10 +294,8 @@ def create_app(
     @app.get("/s/{token}/updates")
     async def cp_updates(token: str, page: int = 1, limit: int = 8):
         check_secret(token)
-        tracked = [
-            s for s in sorted(state.series_map.values(), key=lambda x: x.title.lower()) if state.is_tracked(s)
-        ]
-        all_pending_files: list[str] = []
+        tracked = [s for s in state.list_series() if state.is_tracked(s)]
+        all_pending_pairs: list[tuple[SeriesInfo, VolumeInfo]] = []
         all_pending_bytes = 0
         all_pending_desc: list[str] = []
         per_series_items: list[dict[str, Any]] = []
@@ -190,28 +305,34 @@ def create_app(
             if not pending:
                 continue
             for vol in pending:
-                all_pending_files.append(vol.rel_path)
+                all_pending_pairs.append((series, vol))
                 all_pending_bytes += vol.size_bytes
+                owns_reset, tgt_page, tgt_ch = _vol_owns_reset(series, vol)
+                note = (
+                    f" [-> start of {tgt_ch or 'ch'} p.{tgt_page + 1}]"
+                    if owns_reset and tgt_page is not None
+                    else ""
+                )
                 all_pending_desc.append(
                     f"- {series.title} / {vol.filename} "
-                    f"(Ch {vol.chapter_start_label}-{vol.chapter_end_label}, {_fmt_mb(vol.size_bytes)})"
+                    f"(Ch {vol.chapter_start_label}-{vol.chapter_end_label}, {_fmt_mb(vol.size_bytes)}){note}"
                 )
             per_series_items.append(series_bundle_item(token, series, pending, title_override=f"Update: {series.title}"))
 
         items: list[dict[str, Any]] = []
-        if all_pending_files:
+        if all_pending_pairs:
             items.append(
                 {
                     "id": "sync-all-updates",
-                    "title": f"Sync All Updates ({len(all_pending_files)} vol)",
+                    "title": f"Sync All Updates ({len(all_pending_pairs)} vol)",
                     "author": f"{len(per_series_items)} series, {_fmt_mb(all_pending_bytes)}",
                     "description": (
                         "Downloads only new or updated volumes for your on-device series.\n"
-                        "Existing reading progress is preserved.\n\n"
+                        "Append-only growth keeps your exact page; changed volumes revert to your active chapter's first page.\n\n"
                         + "\n".join(all_pending_desc)
                     ),
                     "base": files_base_url(token),
-                    "files": all_pending_files,
+                    "files": bundle_files_for_volumes(all_pending_pairs),
                 }
             )
             items.extend(per_series_items)
@@ -222,7 +343,7 @@ def create_app(
     async def cp_on_device(token: str, page: int = 1, limit: int = 8):
         check_secret(token)
         items = []
-        for series in sorted(state.series_map.values(), key=lambda x: x.title.lower()):
+        for series in state.list_series():
             if not state.is_tracked(series):
                 continue
             pending = state.pending_volumes_for_series(series)
@@ -234,7 +355,7 @@ def create_app(
     async def cp_all_series(token: str, page: int = 1, limit: int = 8):
         check_secret(token)
         items = []
-        for series in sorted(state.series_map.values(), key=lambda x: x.title.lower()):
+        for series in state.list_series():
             if not series.volumes:
                 continue
             pending = state.pending_volumes_for_series(series)
@@ -246,7 +367,7 @@ def create_app(
     @app.get("/s/{token}/series/{slug}")
     async def cp_series_detail(token: str, slug: str, page: int = 1, limit: int = 8):
         check_secret(token)
-        series = state.series_map.get(slug)
+        series = state.get_series(slug)
         if not series:
             return {"items": []}
 
@@ -267,7 +388,7 @@ def create_app(
                 )
             )
         for vol in series.volumes:
-            synced = state.synced_volumes.get(vol.rel_path) == vol.signature
+            synced = state.is_volume_synced(vol.rel_path, vol.signature)
             items.append(volume_bundle_item(token, series, vol, synced))
         return _paginate(items, page, limit)
 
@@ -276,43 +397,205 @@ def create_app(
         check_secret(token)
         ql = q.strip().lower()
         items = []
-        for series in sorted(state.series_map.values(), key=lambda x: x.title.lower()):
+        for series in state.list_series():
             if not ql or ql in series.title.lower() or ql in series.author.lower():
                 items.append(series_bundle_item(token, series, series.volumes))
         return _paginate(items, page, limit)
+
+    @app.post("/s/{token}/events/session")
+    async def cp_event_session(token: str, request: Request):
+        check_secret(token)
+        body = await _read_bounded_json_dict(request)
+        book = str(body.get("book") or "")
+        event_id = str(body.get("id") or "")
+        raw_ts = body.get("ts")
+        if raw_ts not in (None, ""):
+            ts_val = _parse_optional_float(raw_ts)
+            if ts_val is None or ts_val < 0.0:
+                return {"ok": True, "ignored": True}
+            event_ts = ts_val
+        else:
+            event_ts = 0.0
+        end_bp = _parse_optional_int(body.get("end_progress_bp"))
+        if not book or end_bp is None or end_bp < 0 or end_bp > 10000:
+            return {"ok": True, "ignored": True}
+        rec, dup = await asyncio.to_thread(
+            state.record_device_progress,
+            book,
+            event_id=event_id,
+            event_ts=event_ts,
+            progress_bp=end_bp,
+            source_event="reader.session",
+        )
+        return {"ok": True, "duplicate": dup, "recorded": rec.to_dict() if rec else None}
+
+    @app.post("/s/{token}/events/progress")
+    async def cp_event_progress(token: str, request: Request):
+        check_secret(token)
+        body = await _read_bounded_json_dict(request)
+        book = str(body.get("book") or "")
+        event_id = str(body.get("id") or "")
+        raw_ts = body.get("ts")
+        if raw_ts not in (None, ""):
+            ts_val = _parse_optional_float(raw_ts)
+            if ts_val is None or ts_val < 0.0:
+                return {"ok": True, "ignored": True}
+            event_ts = ts_val
+        else:
+            event_ts = 0.0
+        pct = _parse_optional_float(body.get("percent"))
+        if pct is None:
+            pct = _parse_optional_float(body.get("end_percent"))
+        page_idx = _parse_optional_int(body.get("page"))
+        if pct is not None and (pct < 0.0 or pct > 100.0):
+            pct = None
+        if page_idx is not None and page_idx < 0:
+            page_idx = None
+        source = str(body.get("source") or "reader.exit")
+        if not book or (pct is None and page_idx is None):
+            return {"ok": True, "ignored": True}
+        rec, dup = await asyncio.to_thread(
+            state.record_device_progress,
+            book,
+            event_id=event_id,
+            event_ts=event_ts,
+            percent=pct,
+            page_index=page_idx,
+            source_event=source,
+        )
+        return {"ok": True, "duplicate": dup, "recorded": rec.to_dict() if rec else None}
+
+    @app.get("/s/{token}/progress-bin")
+    async def cp_progress_bin(
+        token: str,
+        path: Annotated[str, Query()] = "",
+        page: Annotated[str | None, Query()] = None,
+    ):
+        """Return exact 4-byte little-endian CrossPoint `progress.bin` for a volume."""
+        check_secret(token)
+        rel = rel_path_from_book_path(path) if path else None
+        parsed_page = _parse_optional_int(page)
+        if parsed_page is not None and (parsed_page < 0 or parsed_page > 1_000_000):
+            parsed_page = None
+        target_page = parsed_page
+        matched_sig: str | None = None
+        if rel is not None:
+            series, vol = state.get_volume(rel)
+            vol_sig = vol.signature if vol else None
+            pending = state.get_pending_progress_reset(rel, signature=vol_sig)
+            if pending is not None:
+                target_page = pending.target_page
+                matched_sig = pending.volume_signature
+            elif series and vol:
+                remap = state.remap_for_volume(series, vol)
+                if remap.needs_reset and remap.target_rel_path == rel and remap.target_page is not None:
+                    target_page = remap.target_page
+                elif target_page is not None:
+                    target_page = max(0, min(max(0, vol.page_count - 1), target_page))
+        if target_page is None:
+            raise HTTPException(status_code=404, detail="No progress target available")
+        if rel is not None and matched_sig is not None:
+            await asyncio.to_thread(state.ack_progress_reset, rel, matched_sig)
+        payload = encode_progress_bin(target_page)
+        return Response(
+            content=payload,
+            media_type="application/octet-stream",
+            headers={"Content-Length": str(len(payload)), "Cache-Control": "no-store"},
+        )
+
+    @app.get("/s/{token}/progress-sync")
+    async def cp_progress_sync_manifest(token: str):
+        """Return all pending volume-change chapter-start progress resets for companion `plugin.js`."""
+        check_secret(token)
+        resets = []
+        for item in state.all_pending_progress_resets():
+            b64 = base64.b64encode(encode_progress_bin(item["target_page"])).decode("ascii")
+            resets.append({**item, "progress_b64": b64})
+        return {"resets": resets}
+
+    @app.post("/s/{token}/progress-ack")
+    async def cp_progress_ack(token: str, request: Request):
+        """Acknowledge applied progress resets from companion `plugin.js`."""
+        check_secret(token)
+        body = await _read_bounded_json_dict(request)
+        applied = body.get("applied")
+        cleared = 0
+        if isinstance(applied, list):
+            for entry in applied[:128]:
+                if isinstance(entry, dict):
+                    rp = str(entry.get("rel_path") or "")
+                    sig = str(entry.get("signature") or "") or None
+                    if rp and await asyncio.to_thread(state.ack_progress_reset, rp, sig):
+                        cleared += 1
+        return {"ok": True, "cleared": cleared}
 
     @app.get("/s/{token}/files/{rel_path:path}")
     async def cp_download_file(token: str, rel_path: str):
         check_secret(token)
         rel_clean = rel_path.lstrip("/")
-        if ".." in rel_clean or "\\" in rel_clean or "\x00" in rel_clean:
+        if not _is_safe_rel_path(rel_clean):
             raise HTTPException(status_code=400, detail="Invalid path")
-        root = cfg.output_dir.resolve()
-        disk = (root / rel_clean).resolve()
-        if not disk.is_relative_to(root) or not disk.is_file():
+
+        # Serve dynamic CrossPoint `<book>.meta.json` sidecar files directly from live volume + progress state
+        if rel_clean.endswith(".meta.json"):
+            vol_rel = rel_clean[: -len(".meta.json")]
+            if not _is_safe_rel_path(vol_rel) or not vol_rel.lower().endswith(_SERVABLE_VOLUME_EXTS):
+                raise HTTPException(status_code=400, detail="Invalid path")
+            series, vol = state.get_volume(vol_rel)
+            if series is None or vol is None:
+                raise HTTPException(status_code=404, detail="Volume metadata not found")
+            sidecar_bytes = (json.dumps(state.build_sidecar_payload(series, vol), indent=2) + "\n").encode("utf-8")
+            return Response(
+                content=sidecar_bytes,
+                media_type="application/json",
+                headers={"Content-Length": str(len(sidecar_bytes)), "Cache-Control": "no-store"},
+            )
+
+        if not rel_clean.lower().endswith(_SERVABLE_VOLUME_EXTS):
             raise HTTPException(status_code=404, detail="File not found")
 
-        file_size = disk.stat().st_size
-        # Snapshot the signature before streaming so concurrent rebuilds cannot mis-mark a newer build as synced
-        sent_sig: str | None = None
-        parts = rel_clean.split("/", 1)
-        if len(parts) == 2 and parts[0] in state.series_map:
-            for vol in state.series_map[parts[0]].volumes:
-                if vol.filename == parts[1]:
-                    sent_sig = vol.signature
-                    break
+        root = cfg.output_dir.resolve()
+        disk = (root / rel_clean).resolve()
+        if (
+            not disk.is_relative_to(root)
+            or not disk.is_file()
+            or disk.name.startswith(".")
+            or not disk.name.lower().endswith(_SERVABLE_VOLUME_EXTS)
+        ):
+            raise HTTPException(status_code=404, detail="File not found")
+
+        # Snapshot volume metadata & pin the exact file inode BEFORE returning StreamingResponse!
+        _, snap_vol = state.get_volume(rel_clean)
+        sent_sig = snap_vol.signature if snap_vol is not None else None
+        sent_snap = (
+            VolumeSnapshot(
+                signature=snap_vol.signature,
+                page_count=snap_vol.page_count,
+                chapters=tuple(snap_vol.chapters),
+            )
+            if snap_vol is not None
+            else None
+        )
+        try:
+            fh = disk.open("rb")
+            file_size = os.fstat(fh.fileno()).st_size
+        except OSError:
+            raise HTTPException(status_code=404, detail="File not found") from None
 
         async def file_stream():
             sent = 0
-            with disk.open("rb") as fh:
+            try:
                 while True:
-                    chunk = fh.read(65536)
+                    chunk = await asyncio.to_thread(fh.read, 65536)
                     if not chunk:
                         break
                     sent += len(chunk)
                     yield chunk
-            if sent == file_size:
-                state.mark_downloaded(rel_clean, signature=sent_sig)
+            finally:
+                with contextlib.suppress(OSError):
+                    fh.close()
+            if file_size > 0 and sent == file_size:
+                await asyncio.to_thread(state.mark_downloaded, rel_clean, sent_sig, sent_snap)
 
         safe_disp_name = disk.name.replace('"', "").replace("\r", "").replace("\n", "")
         return StreamingResponse(
@@ -327,13 +610,27 @@ def create_app(
     @app.get("/", response_class=HTMLResponse)
     async def dashboard(_: Annotated[str, Depends(_require_web_auth)]):
         rows = []
-        for series in sorted(state.series_map.values(), key=lambda x: x.title.lower()):
+        for series in state.list_series():
             tracked = state.is_tracked(series)
             pending = state.pending_volumes_for_series(series) if tracked else []
-            vol_list = ", ".join(
-                f"{v.filename} (Ch {v.chapter_start_label}-{v.chapter_end_label}, {_fmt_mb(v.size_bytes)})"
-                for v in series.volumes
-            )
+            vol_parts = []
+            prog_parts = []
+            for v in series.volumes:
+                vol_parts.append(f"{v.filename} (Ch {v.chapter_start_label}-{v.chapter_end_label}, {_fmt_mb(v.size_bytes)})")
+                prog = state.get_reading_progress(v.rel_path)
+                owns_reset, tgt_page, tgt_ch = _vol_owns_reset(series, v)
+                if prog is not None:
+                    ch_lbl = prog.chapter_name or f"Ch {prog.chapter_label or prog.chapter_index + 1}"
+                    status_note = (
+                        f" &rarr; <b>reverts to {html.escape(tgt_ch or ch_lbl)} p.{tgt_page + 1}</b>"
+                        if owns_reset and tgt_page is not None
+                        else ""
+                    )
+                    prog_parts.append(
+                        f"{html.escape(v.filename)}: {html.escape(ch_lbl)} (p.{prog.page_in_volume + 1}/{max(1, prog.total_pages)}){status_note}"
+                    )
+            vol_list = ", ".join(vol_parts)
+            prog_html = f"<br><small>Reading: {'; '.join(prog_parts)}</small>" if prog_parts else ""
             btn_label = f"Untrack from {cfg.device_name}" if tracked else f"Track on {cfg.device_name}"
             action = "untrack" if tracked else "track"
             badge = (
@@ -344,7 +641,7 @@ def create_app(
             rows.append(
                 f"<tr>"
                 f"<td><b>{html.escape(series.title)}</b><br>"
-                f"<small>{html.escape(series.author or series.source_kind)} &middot; {series.total_chapters} ch</small></td>"
+                f"<small>{html.escape(series.author or series.source_kind)} &middot; {series.total_chapters} ch</small>{prog_html}</td>"
                 f"<td>{badge}</td>"
                 f"<td><small>{html.escape(vol_list)}</small></td>"
                 f"<td><form method='post' action='/toggle/{urllib.parse.quote(series.slug)}/{action}' style='margin:0'>"
@@ -401,7 +698,7 @@ small{{color:#9aa0a6}}
     async def web_toggle(slug: str, action: str, _: Annotated[str, Depends(_require_web_auth)]):
         if action not in ("track", "untrack"):
             raise HTTPException(status_code=400, detail="Invalid action")
-        state.set_tracked(slug, tracked=(action == "track"))
+        await asyncio.to_thread(state.set_tracked, slug, action == "track")
         return RedirectResponse("/", status_code=303)
 
     @app.get("/plugin.zip")

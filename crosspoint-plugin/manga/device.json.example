@@ -2,7 +2,7 @@
   "title": "Manga Sync",
   "description": "Download & sync manga volumes over Wi-Fi.",
   "author": "CrossPoint Manga Sync",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "browse": {
     "format": "json",
     "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/updates?page={page}&limit={limit}",
@@ -44,6 +44,52 @@
       "base": "base",
       "files": "files",
       "subdir": "Manga"
+    }
+  },
+  "events": {
+    "reader.session": {
+      "connect": true,
+      "require_meta": "manga_sync_id",
+      "request": {
+        "method": "POST",
+        "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/events/session",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"end_progress_bp\":\"{event.end_progress_bp}\",\"start_progress_bp\":\"{event.start_progress_bp}\",\"duration_seconds\":\"{event.duration_seconds}\"}"
+      }
+    },
+    "reader.exit": {
+      "require_meta": "manga_sync_id",
+      "request": {
+        "method": "POST",
+        "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/events/progress",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"percent\":\"{event.percent}\",\"end_percent\":\"{event.end_percent}\",\"source\":\"reader.exit\"}"
+      }
+    },
+    "sleep.enter": {
+      "require_meta": "manga_sync_id",
+      "request": {
+        "method": "POST",
+        "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/events/progress",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"percent\":\"{event.percent}\",\"end_percent\":\"{event.end_percent}\",\"source\":\"sleep.enter\"}"
+      }
+    },
+    "book.downloaded": {
+      "connect": true,
+      "require_meta": "progress_dest",
+      "download": {
+        "method": "GET",
+        "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/progress-bin?page={meta.target_page}&path={event.path}",
+        "dest": "{meta.progress_dest}"
+      },
+      "toast": "Resumed {meta.target_chapter} (p.{meta.target_page_1})"
     }
   }
 }

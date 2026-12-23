@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import TYPE_CHECKING
 
-from komapress import EncoderConfig
+if TYPE_CHECKING:
+    from komapress import EncoderConfig
 
 
 def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
@@ -62,7 +64,7 @@ class Settings:
     xtc_prune_folios: bool = True
     xtc_diagonal_panels: bool = True
     xtc_split_wide_panels: bool = False
-    xtc_skip_blank_pages: bool = False
+    xtc_skip_blank_pages: bool = True
     xtc_progress_bar: bool = False
     xtc_page_numbers: bool = False
     xtc_embed_thumbnail: bool = False
@@ -85,6 +87,8 @@ class Settings:
         return self.config_dir / "secret.txt"
 
     def to_encoder_config(self, *, rtl: bool | None = None) -> EncoderConfig:
+        from komapress import EncoderConfig
+
         return EncoderConfig(
             width=self.xtc_width,
             height=self.xtc_height,
@@ -138,7 +142,7 @@ class Settings:
             xtc_prune_folios=_env_bool(src, "XTC_PRUNE_FOLIOS", True),
             xtc_diagonal_panels=_env_bool(src, "XTC_DIAGONAL_PANELS", True),
             xtc_split_wide_panels=_env_bool(src, "XTC_SPLIT_WIDE_PANELS", False),
-            xtc_skip_blank_pages=_env_bool(src, "XTC_SKIP_BLANK_PAGES", False),
+            xtc_skip_blank_pages=_env_bool(src, "XTC_SKIP_BLANK_PAGES", True),
             xtc_progress_bar=_env_bool(src, "XTC_PROGRESS_BAR", False),
             xtc_page_numbers=_env_bool(src, "XTC_PAGE_NUMBERS", False),
             xtc_embed_thumbnail=_env_bool(src, "XTC_EMBED_THUMBNAIL", False),

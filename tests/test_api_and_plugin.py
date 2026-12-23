@@ -66,10 +66,23 @@ def test_dashboard_auth_fail_closed_and_plugin_zip(tmp_path: Path):
         assert r_zip.status_code == 200
         with zipfile.ZipFile(io.BytesIO(r_zip.content)) as zf:
             names = set(zf.namelist())
-            assert {"manga/manifest.json", "manga/device.json", "manga/README.md"} <= names
+            assert {"manga/manifest.json", "manga/device.json", "manga/plugin.js", "manga/README.md"} <= names
+            man = json.loads(zf.read("manga/manifest.json"))
+            assert man["version"] == "2.0.0"
             dev = json.loads(zf.read("manga/device.json"))
+            assert dev["version"] == "2.0.0"
             assert f"https://sync.example.com/s/{secret}/updates" in dev["browse"]["url"]
             assert dev["download"]["bundle"]["subdir"] == "Manga"
+            evs = dev["events"]
+            assert evs["reader.session"]["connect"] is True
+            assert evs["reader.session"]["require_meta"] == "manga_sync_id"
+            assert evs["book.downloaded"]["connect"] is True
+            assert evs["book.downloaded"]["require_meta"] == "progress_dest"
+            assert "page={meta.target_page}&path={event.path}" in evs["book.downloaded"]["download"]["url"]
+            pjs = zf.read("manga/plugin.js").decode("utf-8")
+            assert "export default" not in pjs
+            assert "window.CrossPoint.registerPlugin" in pjs
+            assert "/progress-sync" in pjs and "/progress-ack" in pjs
 
 
 def test_crosspoint_catalog_download_tracking_and_path_traversal_guard(tmp_path: Path):

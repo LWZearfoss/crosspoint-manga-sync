@@ -1,17 +1,20 @@
-"""Thin encoding and volume-signature bridge to komapress."""
+"""Thin encoding, XTC chapter inspection, and volume-signature bridge to komapress."""
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from komapress import (
     EncoderConfig,
     build_xtc_volume,
     get_or_encode_chapter_cached,
+    inspect_xtc,
     natural_sort_key,
 )
+
+from crosspoint_manga_sync.progress import ChapterSpan
 
 
 def compute_volume_signature(
@@ -26,7 +29,11 @@ def compute_volume_signature(
     h = hashlib.sha1(f"komapress:{config.cache_signature()}:{container_flags}\n".encode("utf-8"))
     for label, _, p in items:
         if p.is_dir():
-            sig = ",".join(f"{x.name}:{x.stat().st_size}" for x in sorted(p.iterdir()) if x.is_file())
+            sig = ",".join(
+                f"{x.name}:{x.stat().st_size}:{int(x.stat().st_mtime)}"
+                for x in sorted(p.iterdir())
+                if x.is_file()
+            )
         else:
             st = p.stat()
             sig = f"{st.st_size}:{int(st.st_mtime)}"
@@ -54,9 +61,33 @@ def write_volume(
     )
 
 
+def inspect_volume_chapters(
+    xtc_path: Path,
+    short_labels: list[str] | None = None,
+) -> list[ChapterSpan]:
+    """Read 0-indexed inclusive chapter page spans from an existing `.xtc`/`.xtch` volume."""
+    try:
+        meta = inspect_xtc(xtc_path)
+    except Exception:
+        return []
+    spans: list[ChapterSpan] = []
+    for idx, ch in enumerate(meta.chapters):
+        lbl = short_labels[idx] if short_labels and idx < len(short_labels) else str(idx + 1)
+        spans.append(
+            ChapterSpan(
+                name=ch.name,
+                label=lbl,
+                start_page=max(0, int(ch.start_page)),
+                end_page=max(0, int(ch.end_page)),
+            )
+        )
+    return spans
+
+
 __all__ = [
     "compute_volume_signature",
     "encode_chapter_cached",
+    "inspect_volume_chapters",
     "natural_sort_key",
     "write_volume",
 ]
