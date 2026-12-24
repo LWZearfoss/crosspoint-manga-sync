@@ -276,7 +276,7 @@ def create_app(
         return {
             "id": series.slug,
             "title": _cp_clean(title_override or default_title),
-            "author": _cp_clean(f"{len(vols)} vol, {total_ch} ch ({_fmt_mb(total_sz)})"),
+            "author": _cp_clean(f"{len(vols)} vol, {total_ch} ch"),
             "description": _cp_join(desc_parts),
             "base": files_base_url(token),
             "files": bundle_files_for_volumes([(series, v) for v in vols]),
@@ -294,7 +294,7 @@ def create_app(
         return {
             "id": f"{series.slug}_v{vol.vol_num:02d}",
             "title": _cp_clean(f"Vol {vol.vol_num:02d} (Ch {vol.chapter_start_label}-{vol.chapter_end_label}, {sz_label}){badge}"),
-            "author": _cp_clean(f"{vol.chapter_count} ch, {vol.page_count}p ({sz_label})"),
+            "author": _cp_clean(f"{vol.chapter_count} ch, {vol.page_count}p"),
             "description": _cp_join(
                 [
                     f"{series.title} - Vol {vol.vol_num:02d}",
@@ -371,7 +371,7 @@ def create_app(
                 {
                     "id": "sync-all-updates",
                     "title": _cp_clean(f"Sync All Updates ({len(all_pending_pairs)} vol, {_fmt_mb(all_pending_bytes)})"),
-                    "author": _cp_clean(f"{len(per_series_items)} series, {_fmt_mb(all_pending_bytes)}"),
+                    "author": _cp_clean(f"{len(per_series_items)} series"),
                     "description": _cp_join(
                         [
                             "Downloads new or updated volumes for your on-device series.",

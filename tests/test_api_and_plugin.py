@@ -68,9 +68,9 @@ def test_dashboard_auth_fail_closed_and_plugin_zip(tmp_path: Path):
             names = set(zf.namelist())
             assert {"manga/manifest.json", "manga/device.json", "manga/plugin.js", "manga/README.md"} <= names
             man = json.loads(zf.read("manga/manifest.json"))
-            assert man["version"] == "2.1.1"
+            assert man["version"] == "2.2.0"
             dev = json.loads(zf.read("manga/device.json"))
-            assert dev["version"] == "2.1.1"
+            assert dev["version"] == "2.2.0"
             assert f"https://sync.example.com/s/{secret}/updates" in dev["browse"]["url"]
             assert dev["download"]["bundle"]["subdir"] == "Manga"
             evs = dev["events"]
@@ -168,7 +168,50 @@ def test_crosspoint_catalog_glyph_hygiene_and_download_size_context(tmp_path: Pa
                     val = str(item.get(field, ""))
                     assert all(ord(c) >= 32 and ord(c) != 127 for c in val), f"{ep} {field} dirty: {val!r}"
                 assert ("MB" in item["title"]) or ("KB" in item["title"]), f"{ep} title missing size: {item['title']!r}"
+                assert ("MB" not in item["author"]) and ("KB" not in item["author"]), (
+                    f"{ep} author duplicates file size under title: {item['author']!r}"
+                )
         assert checked >= 6
+
+
+def test_hardware_bezel_insets_auto_resolution_and_env_overrides():
+    """Settings.from_env auto-resolves EEGO A4 / X4 Pro hardware bezel insets and honors explicit overrides."""
+    s_a4 = Settings.from_env({"DEVICE_NAME": "EEGO A4", "XTC_WIDTH": "552", "XTC_HEIGHT": "768"})
+    assert s_a4.xtc_bezel_insets == (26, 12, 18, 12)
+    assert s_a4.xtc_footer_corner_pad == 32
+    enc_a4 = s_a4.to_encoder_config()
+    assert enc_a4.bezel_insets == (26, 12, 18, 12)
+    assert enc_a4.footer_corner_pad == 32
+
+    # Explicit zero override disables bezel insets & footer corner pad even on EEGO A4
+    s_off = Settings.from_env(
+        {"DEVICE_NAME": "EEGO A4", "XTC_WIDTH": "552", "XTC_HEIGHT": "768", "XTC_BEZEL_INSETS": "0,0,0,0"}
+    )
+    assert s_off.xtc_bezel_insets == (0, 0, 0, 0)
+    assert s_off.xtc_footer_corner_pad == 0
+
+    # Standard Xteink X4 keeps zero bezel insets; Xteink X4 Pro auto-resolves recessed bezel insets
+    s_x4 = Settings.from_env({"DEVICE_NAME": "Xteink X4", "XTC_WIDTH": "480", "XTC_HEIGHT": "800"})
+    assert s_x4.xtc_bezel_insets == (0, 0, 0, 0)
+    s_x4p = Settings.from_env({"DEVICE_NAME": "Xteink X4 Pro", "XTC_WIDTH": "480", "XTC_HEIGHT": "800"})
+    assert s_x4p.xtc_bezel_insets == (10, 8, 4, 8)
+    # XTC_DEVICE_PRESET alone inherits both native screen dimensions AND bezel insets
+    s_preset_only = Settings.from_env({"XTC_DEVICE_PRESET": "xteink-x4-pro"})
+    assert (s_preset_only.xtc_width, s_preset_only.xtc_height) == (480, 800)
+    assert s_preset_only.xtc_bezel_insets == (10, 8, 4, 8)
+
+    # Invalid bezel/corner/preset env vars MUST fail fast with ValueError at startup
+    import pytest
+
+    for bad_env in (
+        {"XTC_BEZEL_INSETS": "-5,0,0,0"},
+        {"XTC_BEZEL_INSETS": "300,300,0,0"},
+        {"XTC_FOOTER_CORNER_PAD": "-10"},
+        {"XTC_FOOTER_CORNER_PAD": "500"},
+        {"XTC_DEVICE_PRESET": "nonexistent-device"},
+    ):
+        with pytest.raises(ValueError):
+            Settings.from_env(bad_env)
 
 
 def test_persistent_session_cookie_login_and_suwayomi_jwt_fallback(tmp_path: Path, monkeypatch):
@@ -217,7 +260,7 @@ def test_persistent_session_cookie_login_and_suwayomi_jwt_fallback(tmp_path: Pat
         assert r_dash.headers.get("cache-control") == "no-store"
 
         # Cross-origin sibling subdomain POST is rejected (Origin != Host)
-        r_csrf = client.post("/logout", headers={"Origin": "https://other.luke.zone", "Host": "manga-sync.luke.zone"})
+        r_csrf = client.post("/logout", headers={"Origin": "https://other.example.com", "Host": "manga-sync.example.com"})
         assert r_csrf.status_code == 403
 
         # Crafted oversized / non-ASCII / Unicode-digit cookies NEVER crash with HTTP 500

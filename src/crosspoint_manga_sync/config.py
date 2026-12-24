@@ -19,6 +19,48 @@ def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _parse_bezel_insets(raw: str) -> tuple[int, int, int, int]:
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"XTC_BEZEL_INSETS must be 4 comma-separated ints 'top,right,bottom,left', got {raw!r}")
+    vals = tuple(int(p) for p in parts)
+    if any(v < 0 for v in vals):
+        raise ValueError(f"XTC_BEZEL_INSETS values must be non-negative, got {raw!r}")
+    return (vals[0], vals[1], vals[2], vals[3])
+
+
+def _resolve_device_geometry(
+    preset_slug: str,
+    device_name: str,
+    raw_w: str,
+    raw_h: str,
+) -> tuple[int, int, tuple[int, int, int, int], int]:
+    """Resolve screen dimensions + hardware bezel safe insets from komapress presets."""
+    from komapress.devices import get_device_preset
+
+    slug = preset_slug.strip().lower().replace("_", "-")
+    if slug:
+        try:
+            preset = get_device_preset(slug)
+        except KeyError as exc:
+            raise ValueError(f"Unknown XTC_DEVICE_PRESET {slug!r}") from exc
+        w = int(raw_w) if raw_w else preset.width
+        h = int(raw_h) if raw_h else preset.height
+        if (w, h) == (preset.width, preset.height):
+            return w, h, preset.bezel_insets, preset.footer_corner_pad
+        return w, h, (0, 0, 0, 0), 0
+    w = int(raw_w) if raw_w else 552
+    h = int(raw_h) if raw_h else 768
+    dn = device_name.strip().lower()
+    if "eego" in dn and "a4" in dn and (w, h) == (552, 768):
+        p = get_device_preset("eego-a4")
+        return w, h, p.bezel_insets, p.footer_corner_pad
+    if ("x4 pro" in dn or "x4-pro" in dn or "x4 classic" in dn) and (w, h) == (480, 800):
+        p = get_device_preset("xteink-x4-pro")
+        return w, h, p.bezel_insets, p.footer_corner_pad
+    return w, h, (0, 0, 0, 0), 0
+
+
 @dataclass(frozen=True)
 class Settings:
     """All runtime, Suwayomi, path, and komapress encoding settings."""
@@ -69,6 +111,8 @@ class Settings:
     xtc_progress_bar: bool = False
     xtc_page_numbers: bool = False
     xtc_embed_thumbnail: bool = False
+    xtc_bezel_insets: tuple[int, int, int, int] = (0, 0, 0, 0)
+    xtc_footer_corner_pad: int = 0
 
     @property
     def vol_ext(self) -> str:
@@ -105,6 +149,8 @@ class Settings:
             progress_bar=self.xtc_progress_bar,
             page_numbers=self.xtc_page_numbers,
             embed_thumbnail=self.xtc_embed_thumbnail,
+            bezel_insets=self.xtc_bezel_insets,
+            footer_corner_pad=self.xtc_footer_corner_pad,
         )
 
     @classmethod
@@ -112,7 +158,20 @@ class Settings:
         src = os.environ if env is None else env
         suwayomi_pass = src.get("SUWAYOMI_PASS", "")
         out_dir = src.get("OUTPUT_DIR") or src.get("XTCH_DIR") or "/data/media/manga/xtc"
-        return cls(
+        device_name = src.get("DEVICE_NAME", "CrossPoint").strip() or "CrossPoint"
+        xtc_width, xtc_height, def_insets, def_corner_pad = _resolve_device_geometry(
+            src.get("XTC_DEVICE_PRESET", ""), device_name, src.get("XTC_WIDTH", "").strip(), src.get("XTC_HEIGHT", "").strip()
+        )
+        raw_insets = src.get("XTC_BEZEL_INSETS", "").strip()
+        xtc_bezel_insets = _parse_bezel_insets(raw_insets) if raw_insets else def_insets
+        raw_cp = src.get("XTC_FOOTER_CORNER_PAD", "").strip()
+        if raw_cp:
+            xtc_footer_corner_pad = int(raw_cp)
+        elif raw_insets and xtc_bezel_insets == (0, 0, 0, 0):
+            xtc_footer_corner_pad = 0
+        else:
+            xtc_footer_corner_pad = def_corner_pad
+        settings = cls(
             suwayomi_url=src.get("SUWAYOMI_URL", "http://suwayomi:4567").rstrip("/"),
             suwayomi_user=src.get("SUWAYOMI_USER", "admin"),
             suwayomi_pass=suwayomi_pass,
@@ -122,7 +181,7 @@ class Settings:
             disable_web_auth=_env_bool(src, "DISABLE_WEB_AUTH", False),
             session_ttl_days=max(1, min(365, int(src.get("SESSION_TTL_DAYS", "30")))),
             public_url=src.get("PUBLIC_URL", "http://localhost:8090").rstrip("/"),
-            device_name=src.get("DEVICE_NAME", "CrossPoint").strip() or "CrossPoint",
+            device_name=device_name,
             plugin_author=src.get("PLUGIN_AUTHOR", "CrossPoint Manga Sync").strip() or "CrossPoint Manga Sync",
             auto_category_name=src.get("AUTO_CATEGORY_NAME", "crosspoint").strip().lower(),
             downloads_dir=Path(src.get("DOWNLOADS_DIR", "/data/media/manga/downloads")),
@@ -134,8 +193,8 @@ class Settings:
             short_series_max=max(1, int(src.get("SHORT_SERIES_MAX", "16"))),
             sync_interval_sec=max(5, int(src.get("SYNC_INTERVAL_SEC", "30"))),
             encode_workers=max(1, int(src.get("ENCODE_WORKERS", "4"))),
-            xtc_width=int(src.get("XTC_WIDTH", "552")),
-            xtc_height=int(src.get("XTC_HEIGHT", "768")),
+            xtc_width=xtc_width,
+            xtc_height=xtc_height,
             xtc_bit_depth=1 if int(src.get("XTC_BIT_DEPTH", "1")) == 1 else 2,
             xtc_layout_mode=src.get("XTC_LAYOUT_MODE", "smart_panels"),
             xtc_dither_mode=src.get("XTC_DITHER_MODE", "hybrid_ostro"),
@@ -148,4 +207,9 @@ class Settings:
             xtc_progress_bar=_env_bool(src, "XTC_PROGRESS_BAR", False),
             xtc_page_numbers=_env_bool(src, "XTC_PAGE_NUMBERS", False),
             xtc_embed_thumbnail=_env_bool(src, "XTC_EMBED_THUMBNAIL", False),
+            xtc_bezel_insets=xtc_bezel_insets,
+            xtc_footer_corner_pad=xtc_footer_corner_pad,
         )
+        # Fail fast on invalid screen dimensions, bezel insets, or layout/dither modes at startup
+        settings.to_encoder_config()
+        return settings

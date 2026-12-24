@@ -16,11 +16,11 @@ flowchart LR
 
 ## Key Features
 
-- **1-Tap Delta Sync (`Sync New Updates`):** Tracks every volume downloaded to your device by content + encoder signature. When new chapters land, only new or updated volumes appear in `Sync New Updates`.
-- **Progress-Safe Growing Volumes & Chapter-Start Revert (v2.0.0):** Groups chapters into clean volumes (default 10 chapters/volume, or single volume for completed short series, or 1-to-1 for omnibus `Vol. 1` archives) with stable filenames (`Vol 01.xtc`, `Vol 02.xtc`), 1-based CrossPoint chapter TOCs, and `<book>.meta.json` sidecars. Append-only growth preserves your exact page automatically; whenever a volume's layout or chunk boundaries change (e.g. an earlier chapter is revised, encoder settings change, or chapters move across volumes), `crosspoint-manga-sync` automatically reverts CrossPoint's `progress.bin` to the exact first page of your active chapter via `book.downloaded` + `/progress-bin` (and the bundled companion `plugin.js` via `/progress-sync` + `/progress-ack` for multi-volume bundles).
+- **1-Tap Delta Sync (`Sync New Updates`):** Tracks every volume downloaded to your device by content + encoder signature. When new chapters land, only new or updated volumes appear in `Sync New Updates`, with clean non-redundant download sizes in catalog titles and strict printable-ASCII glyph hygiene for CrossPoint's on-device font renderer.
+- **Progress-Safe Growing Volumes & Chapter-Start Revert:** Groups chapters into clean volumes (default 10 chapters/volume, or single volume for completed short series, or 1-to-1 for omnibus `Vol. 1` archives) with stable filenames (`Vol 01.xtc`, `Vol 02.xtc`), 1-based CrossPoint chapter TOCs, and `<book>.meta.json` sidecars. Append-only growth preserves your exact page automatically; whenever a volume's layout or chunk boundaries change (e.g. an earlier chapter is revised, encoder settings change, or chapters move across volumes), `crosspoint-manga-sync` automatically reverts CrossPoint's `progress.bin` to the exact first page of your active chapter via `book.downloaded` + `/progress-bin` (and the bundled companion `plugin.js` via `/progress-sync` + `/progress-ack` for multi-volume bundles).
+- **Persistent Web Session Auth & Suwayomi `UI_LOGIN` JWT Support:** Browser sessions sign in once via `/login` and stay authenticated for 30 days (`SESSION_TTL_DAYS`) using an `HttpOnly; SameSite=Lax; Secure` HMAC-SHA256 cookie (while keeping HTTP Basic Auth for scripts/API calls). Connects transparently to Suwayomi in either `UI_LOGIN` (automatic GraphQL JWT login & token refresh) or `BASIC_AUTH` mode — or runs standalone against `MANUAL_DIR/<Series>/` with `SUWAYOMI_URL=` left empty.
+- **Hardware Bezel & Rounded-Corner Safe Area (`komapress v2.2.0`):** Automatically applies hardware-verified CrossPoint/Free-Ink bezel safe insets and rounded-corner footer clearance for recessed-bezel readers (`EEGO A4` `{26,12,18,12}` + `32px` footer corner clearance, `Xteink X4 Pro` `{10,8,4,8}`) so edge footnotes, corner speech bubbles, reading progress bars, and `N/Total` page numbers are never hidden behind the physical bezel. Powered by `komapress v2.2.0` with upright Smart-Panel DP, discrete Jordan-curve 2D CC overlap masking, Ostromoukhov / hybrid 1-bit & 2-bit dithering, diagonal polygon masking, and 2D CC folio pruning.
 - **Zero-Config CrossPoint SD Plugin:** Download a ready-to-drop `crosspoint-manga-plugin.zip` directly from the web dashboard (`GET /plugin.zip`), pre-wired with `manifest.json`, `device.json`, companion `plugin.js`, your `PUBLIC_URL`, and auto-generated secret token.
-- **Powered by `komapress v2.1.0`:** Supports upright Smart-Panel DP, discrete Jordan-curve 2D CC overlap masking, Ostromoukhov / hybrid 1-bit & 2-bit dithering, diagonal polygon masking, 2D CC folio pruning, progress bar, and synthetic 5×7 page numbers — all configurable via environment variables, with automatic rebuilds when settings change.
-- **Works With or Without Suwayomi:** Connects to Suwayomi's GraphQL API automatically, or drop CBZ/EPUB/ZIP folders directly into `MANUAL_DIR/<Series>/` with `SUWAYOMI_URL=` left empty.
 
 ## Quick Start (Docker Compose)
 
@@ -41,16 +41,20 @@ flowchart LR
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PUBLIC_URL` | `http://localhost:8090` | External HTTPS/HTTP base URL embedded into the CrossPoint plugin |
-| `WEB_USER` / `WEB_PASS` | `admin` / *(required)* | HTTP Basic Auth credentials for the web dashboard and `/plugin.zip` |
+| `WEB_USER` / `WEB_PASS` | `admin` / *(required)* | Credentials for the `/login` web session cookie and HTTP Basic Auth API |
+| `SESSION_TTL_DAYS` | `30` | Persistent browser login cookie lifetime in days (`1`–`365`) |
 | `DISABLE_WEB_AUTH` | `false` | Set `true` only if protected by reverse-proxy SSO (Authentik/Authelia/Access) |
 | `SUWAYOMI_URL` | `http://suwayomi:4567` | Suwayomi server URL (set empty `""` for manual-folder-only mode) |
-| `SUWAYOMI_USER` / `SUWAYOMI_PASS` | `admin` / `""` | Suwayomi HTTP Basic Auth credentials |
+| `SUWAYOMI_USER` / `SUWAYOMI_PASS` | `admin` / `""` | Suwayomi credentials (auto-detects `UI_LOGIN` JWT + refresh or `BASIC_AUTH`) |
 | `SUWAYOMI_PUBLIC_URL` | `""` | Optional browser URL shown as an "Open Suwayomi" link on the dashboard |
 | `AUTO_CATEGORY_NAME` | `crosspoint` | Suwayomi category whose series are auto-tracked for device updates |
-| `DEVICE_NAME` | `CrossPoint` | Display label shown in dashboard & plugin README |
+| `DEVICE_NAME` | `CrossPoint` | Display label shown in dashboard & plugin README (auto-enables EEGO A4 / X4 Pro bezel safe insets) |
 | `CHAPTERS_PER_VOLUME` | `10` | Chapters grouped into each `.xtc` / `.xtch` volume |
 | `SHORT_SERIES_MAX` | `16` | Completed series at or below this chapter count pack into one volume |
-| `XTC_WIDTH` / `XTC_HEIGHT` | `552` / `768` | Target e-ink screen dimensions (`552x768` EEGO A4, `480x800` Xteink X4, `528x792` X3) |
+| `XTC_WIDTH` / `XTC_HEIGHT` | `552` / `768` | Target e-ink screen dimensions (`552x768` EEGO A4, `480x800` Xteink X4/X4 Pro, `528x792` X3) |
+| `XTC_DEVICE_PRESET` | *(auto)* | Optional explicit `komapress` device preset slug (e.g. `eego-a4`, `xteink-x4-pro`) |
+| `XTC_BEZEL_INSETS` | *(auto)* | Override hardware bezel insets `'top,right,bottom,left'` in portrait px (`0,0,0,0` disables) |
+| `XTC_FOOTER_CORNER_PAD` | *(auto)* | Extra horizontal corner clearance (px) keeping bottom progress bar & page counter inside rounded corners |
 | `XTC_BIT_DEPTH` | `1` | `1` for fast 1-bit `.xtc`, `2` for 4-level grayscale `.xtch` |
 | `XTC_LAYOUT_MODE` | `smart_panels` | `smart_panels`, `whole`, or `landscape_halves` |
 | `XTC_DITHER_MODE` | `hybrid_ostro` | `hybrid_ostro`, `hybrid`, `ostromoukhov`, `floyd`, or `atkinson` |

@@ -2,7 +2,7 @@
   "title": "Manga Sync",
   "description": "Download & sync manga volumes over Wi-Fi.",
   "author": "CrossPoint Manga Sync",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "browse": {
     "format": "json",
     "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/updates?page={page}&limit={limit}",
