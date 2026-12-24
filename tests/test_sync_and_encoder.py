@@ -112,3 +112,56 @@ def test_manual_sync_builds_valid_xtc_and_signature_tracks_encoder_changes(tmp_p
     )
     sig2 = compute_volume_signature([("ch01", "1", ch1), ("ch02", "2", ch2)], settings_pb.to_encoder_config())
     assert sig1 != sig2
+
+
+def test_auto_encode_workers_and_page_parallel_distribution(tmp_path: Path, monkeypatch):
+    """Auto CPU worker scaling stays in [4, 12], respects env overrides, and delegates page parallelism cleanly."""
+    s_auto = Settings.from_env({})
+    assert 4 <= s_auto.encode_workers <= 12
+    assert Settings.from_env({"ENCODE_WORKERS": "6"}).encode_workers == 6
+
+    manual = tmp_path / "manual"
+    _make_cbz(manual / "Single Chap" / "ch01.cbz", 4)
+    seen_workers: list[int] = []
+    import crosspoint_manga_sync.suwayomi as suw
+
+    orig_enc = suw.encode_chapter_cached
+
+    def _spy(source_path, cache_dir, config, *, workers=1):
+        seen_workers.append(workers)
+        return orig_enc(source_path, cache_dir, config, workers=workers)
+
+    monkeypatch.setattr(suw, "encode_chapter_cached", _spy)
+    s_par = Settings(
+        suwayomi_url="",
+        web_pass="secret",
+        downloads_dir=tmp_path / "dl",
+        manual_dir=manual,
+        output_dir=tmp_path / "out_par",
+        cache_dir=tmp_path / "cache_par",
+        config_dir=tmp_path / "cfg_par",
+        xtc_width=240,
+        xtc_height=360,
+        encode_workers=4,
+    )
+    st_par = SyncState(s_par.state_path)
+    asyncio.run(run_sync_once(s_par, st_par, asyncio.Lock()))
+    assert seen_workers == [4], f"Expected single chapter to receive all 4 page workers, got {seen_workers}"
+
+    s_seq = Settings(
+        suwayomi_url="",
+        web_pass="secret",
+        downloads_dir=tmp_path / "dl",
+        manual_dir=manual,
+        output_dir=tmp_path / "out_seq",
+        cache_dir=tmp_path / "cache_seq",
+        config_dir=tmp_path / "cfg_seq",
+        xtc_width=240,
+        xtc_height=360,
+        encode_workers=1,
+    )
+    st_seq = SyncState(s_seq.state_path)
+    asyncio.run(run_sync_once(s_seq, st_seq, asyncio.Lock()))
+    par_bytes = st_par.series_map["Single Chap"].volumes[0].disk_path.read_bytes()
+    seq_bytes = st_seq.series_map["Single Chap"].volumes[0].disk_path.read_bytes()
+    assert par_bytes == seq_bytes, "Multi-worker single-chapter volume differed from sequential build!"

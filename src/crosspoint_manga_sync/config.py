@@ -192,7 +192,7 @@ class Settings:
             chapters_per_volume=max(1, int(src.get("CHAPTERS_PER_VOLUME", "10"))),
             short_series_max=max(1, int(src.get("SHORT_SERIES_MAX", "16"))),
             sync_interval_sec=max(5, int(src.get("SYNC_INTERVAL_SEC", "30"))),
-            encode_workers=max(1, int(src.get("ENCODE_WORKERS", "4"))),
+            encode_workers=max(1, int(src.get("ENCODE_WORKERS") or min(12, max(4, (os.cpu_count() or 4) // 2)))),
             xtc_width=xtc_width,
             xtc_height=xtc_height,
             xtc_bit_depth=1 if int(src.get("XTC_BIT_DEPTH", "1")) == 1 else 2,

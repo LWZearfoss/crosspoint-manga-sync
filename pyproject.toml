@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "crosspoint-manga-sync"
-version = "2.2.0"
+version = "2.3.0"
 description = "Self-hosted Suwayomi & CBZ manga sync server + CrossPoint e-reader plugin powered by komapress"
 readme = "README.md"
 license = "MIT"
@@ -16,7 +16,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "httpx>=0.27",
-    "komapress>=2.2.0",
+    "komapress>=2.3.0",
 ]
 
 [project.optional-dependencies]

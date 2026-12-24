@@ -68,9 +68,9 @@ def test_dashboard_auth_fail_closed_and_plugin_zip(tmp_path: Path):
             names = set(zf.namelist())
             assert {"manga/manifest.json", "manga/device.json", "manga/plugin.js", "manga/README.md"} <= names
             man = json.loads(zf.read("manga/manifest.json"))
-            assert man["version"] == "2.2.0"
+            assert man["version"] == "2.3.0"
             dev = json.loads(zf.read("manga/device.json"))
-            assert dev["version"] == "2.2.0"
+            assert dev["version"] == "2.3.0"
             assert f"https://sync.example.com/s/{secret}/updates" in dev["browse"]["url"]
             assert dev["download"]["bundle"]["subdir"] == "Manga"
             evs = dev["events"]

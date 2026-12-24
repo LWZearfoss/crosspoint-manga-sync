@@ -41,8 +41,10 @@ def compute_volume_signature(
     return h.hexdigest()[:16]
 
 
-def encode_chapter_cached(source_path: Path, cache_dir: Path, config: EncoderConfig) -> list[bytes]:
-    return get_or_encode_chapter_cached(source_path, cache_dir, config=config)
+def encode_chapter_cached(
+    source_path: Path, cache_dir: Path, config: EncoderConfig, *, workers: int = 1
+) -> list[bytes]:
+    return get_or_encode_chapter_cached(source_path, cache_dir, config=config, workers=workers)
 
 
 def write_volume(

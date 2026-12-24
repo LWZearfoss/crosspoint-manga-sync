@@ -7,7 +7,7 @@ RUN apt-get update \
 RUN pip install --no-cache-dir "setuptools>=77" wheel
 
 # Build komapress with its native C11 accelerator required
-ARG KOMAPRESS_REF=v2.2.0
+ARG KOMAPRESS_REF=v2.3.0
 RUN KOMAPRESS_REQUIRE_NATIVE=1 pip wheel --no-build-isolation --no-deps \
     --wheel-dir /wheels "git+https://github.com/LWZearfoss/komapress.git@${KOMAPRESS_REF}"
 

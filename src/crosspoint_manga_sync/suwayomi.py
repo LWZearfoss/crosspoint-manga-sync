@@ -429,9 +429,15 @@ def process_series_sync(
         )
         if vol is None:
             log.info("Building %s (%d chapters: %s..%s)...", rel_path, len(chunk), ch_start, ch_end)
-            with ThreadPoolExecutor(max_workers=settings.encode_workers) as pool:
+            chap_workers = max(1, min(settings.encode_workers, len(chunk)))
+            page_workers = max(1, settings.encode_workers // chap_workers)
+            with ThreadPoolExecutor(max_workers=chap_workers) as pool:
                 futs = [
-                    (label, short_lbl, pool.submit(encode_chapter_cached, path, series_cache_dir, enc_cfg))
+                    (
+                        label,
+                        short_lbl,
+                        pool.submit(encode_chapter_cached, path, series_cache_dir, enc_cfg, workers=page_workers),
+                    )
                     for label, short_lbl, path in chunk
                 ]
                 encoded_chaps: list[tuple[str, list[bytes]]] = []
