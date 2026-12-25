@@ -83,12 +83,38 @@ def safe_next_path(raw: str | None) -> str:
     return val
 
 
-def is_same_origin_header(origin: str | None, request_host: str | None) -> bool:
-    """Verify Origin (when sent by browsers on POST) matches the current Host (blocks sibling-subdomain CSRF)."""
-    if not origin or not request_host:
-        return True
-    parsed = urllib.parse.urlsplit(origin)
-    return bool(parsed.netloc) and parsed.netloc.lower() == request_host.strip().lower()
+def _norm_host(host: str, scheme: str) -> str:
+    h = host.strip().lower()
+    if scheme == "https" and h.endswith(":443"):
+        return h[:-4]
+    if scheme == "http" and h.endswith(":80"):
+        return h[:-3]
+    return h
+
+
+def is_same_origin_header(
+    origin: str | None,
+    request_host: str | None,
+    *,
+    expected_scheme: str | None = None,
+    sec_fetch_site: str | None = None,
+    require_signal: bool = False,
+) -> bool:
+    """Verify Origin/Sec-Fetch-Site matches Host & scheme with default-port normalization (H-SYS-11)."""
+    if not request_host:
+        return not require_signal
+    if origin:
+        parsed = urllib.parse.urlsplit(origin.strip())
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        if expected_scheme and scheme != expected_scheme.lower():
+            return False
+        eff_scheme = (expected_scheme or scheme).lower()
+        return _norm_host(parsed.netloc, scheme) == _norm_host(request_host, eff_scheme)
+    if sec_fetch_site:
+        return sec_fetch_site.strip().lower() in ("same-origin", "none")
+    return not require_signal
 
 
 def parse_login_form(raw_body: bytes) -> tuple[str, str, str]:
@@ -112,6 +138,7 @@ def render_login_html(device_name: str, next_path: str, *, error: str = "", ttl_
     title = html.escape(f"Sign in - CrossPoint Manga Sync ({device_name})")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23c97a16'/%3E%3Ctext x='16' y='22' font-size='18' text-anchor='middle' fill='%23fff' font-family='sans-serif'%3EM%3C/text%3E%3C/svg%3E">
 <title>{title}</title>
 <style>
 body{{font-family:-apple-system,system-ui,sans-serif;background:#121417;color:#e8eaed;margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;box-sizing:border-box}}

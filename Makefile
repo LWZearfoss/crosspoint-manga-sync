@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: test lint arch bench plugin-check build ci clean
+.PHONY: test lint arch formal bench plugin-check build ci clean
 
 test:
 	PYTHONPATH=src pytest -v
@@ -10,6 +10,14 @@ lint:
 
 arch:
 	$(PYTHON) scripts/check_architecture.py
+
+formal:
+	lean formal/ProgressModel.lean
+	@if [ -n "$$TLA2TOOLS_JAR" ] && [ -f "$$TLA2TOOLS_JAR" ]; then \
+		java -XX:+UseParallelGC -cp "$$TLA2TOOLS_JAR" tlc2.TLC -metadir /tmp/tlc_states -workers auto -config formal/MangaSync.cfg formal/MangaSync.tla; \
+	else \
+		echo "Set TLA2TOOLS_JAR=/path/to/tla2tools.jar to run TLC model checking"; \
+	fi
 
 bench:
 	PYTHONPATH=src $(PYTHON) benchmarks/bench_ci.py --check

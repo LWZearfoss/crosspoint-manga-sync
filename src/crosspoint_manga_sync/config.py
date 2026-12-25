@@ -6,10 +6,11 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from komapress import EncoderConfig
+    from komapress.config import DitherMode, LayoutMode, SpreadMode
 
 
 def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
@@ -26,6 +27,14 @@ def _parse_bezel_insets(raw: str) -> tuple[int, int, int, int]:
     vals = tuple(int(p) for p in parts)
     if any(v < 0 for v in vals):
         raise ValueError(f"XTC_BEZEL_INSETS values must be non-negative, got {raw!r}")
+    return (vals[0], vals[1], vals[2], vals[3])
+
+
+def _parse_xth_levels(raw: str) -> tuple[float, float, float, float]:
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"XTC_XTH_LEVELS must be 4 comma-separated floats 'l0,l1,l2,l3', got {raw!r}")
+    vals = tuple(float(p) for p in parts)
     return (vals[0], vals[1], vals[2], vals[3])
 
 
@@ -70,6 +79,8 @@ class Settings:
     suwayomi_user: str = "admin"
     suwayomi_pass: str = ""
     suwayomi_public_url: str = ""
+    suwayomi_writeback: bool = False
+    suwayomi_pull_progress: bool = False
 
     # Web dashboard session/Basic Auth & external URL (embedded in generated CrossPoint plugin)
     web_user: str = "admin"
@@ -113,6 +124,16 @@ class Settings:
     xtc_embed_thumbnail: bool = False
     xtc_bezel_insets: tuple[int, int, int, int] = (0, 0, 0, 0)
     xtc_footer_corner_pad: int = 0
+    xtc_descreen_halftones: bool = True
+    xtc_flat_field: bool = True
+    xtc_contrast_color: bool = True
+    xtc_typography_pack: bool = False
+    xtc_status_bar_top: int = 0
+    xtc_status_bar_bottom: int = 0
+    xtc_keep_cover_upright: bool = False
+    xtc_spread_mode: str = "split"
+    xtc_xth_levels: tuple[float, float, float, float] | None = None
+    xtc_detector: str = "classical"
 
     @property
     def vol_ext(self) -> str:
@@ -125,7 +146,7 @@ class Settings:
 
     @property
     def state_path(self) -> Path:
-        return self.config_dir / "state.json"
+        return self.config_dir / "state.db"
 
     @property
     def secret_path(self) -> Path:
@@ -139,8 +160,8 @@ class Settings:
             height=self.xtc_height,
             bit_depth=1 if self.xtc_bit_depth == 1 else 2,
             rtl=self.xtc_rtl if rtl is None else rtl,
-            layout_mode=self.xtc_layout_mode,
-            dither_mode=self.xtc_dither_mode,
+            layout_mode=cast("LayoutMode", self.xtc_layout_mode),
+            dither_mode=cast("DitherMode", self.xtc_dither_mode),
             auto_deskew=self.xtc_auto_deskew,
             prune_page_numbers=self.xtc_prune_folios,
             diagonal_panels=self.xtc_diagonal_panels,
@@ -151,6 +172,16 @@ class Settings:
             embed_thumbnail=self.xtc_embed_thumbnail,
             bezel_insets=self.xtc_bezel_insets,
             footer_corner_pad=self.xtc_footer_corner_pad,
+            descreen_halftones=self.xtc_descreen_halftones,
+            flat_field_illumination=self.xtc_flat_field,
+            contrast_preserving_color=self.xtc_contrast_color,
+            typography_aware_pack=self.xtc_typography_pack,
+            status_bar_reserve_top=self.xtc_status_bar_top,
+            status_bar_reserve_bottom=self.xtc_status_bar_bottom,
+            keep_cover_upright=self.xtc_keep_cover_upright,
+            spread_mode=cast("SpreadMode", self.xtc_spread_mode),
+            xth_levels=self.xtc_xth_levels,
+            detector=self.xtc_detector,
         )
 
     @classmethod
@@ -171,11 +202,18 @@ class Settings:
             xtc_footer_corner_pad = 0
         else:
             xtc_footer_corner_pad = def_corner_pad
+        raw_xlv = src.get("XTC_XTH_LEVELS", "").strip()
+        xtc_xth_levels = _parse_xth_levels(raw_xlv) if raw_xlv else None
+        raw_bd = int(src.get("XTC_BIT_DEPTH", "1"))
+        if raw_bd not in (1, 2):
+            raise ValueError(f"XTC_BIT_DEPTH must be 1 or 2, got {raw_bd}")
         settings = cls(
             suwayomi_url=src.get("SUWAYOMI_URL", "http://suwayomi:4567").rstrip("/"),
             suwayomi_user=src.get("SUWAYOMI_USER", "admin"),
             suwayomi_pass=suwayomi_pass,
             suwayomi_public_url=src.get("SUWAYOMI_PUBLIC_URL", "").rstrip("/"),
+            suwayomi_writeback=_env_bool(src, "SUWAYOMI_WRITEBACK", False),
+            suwayomi_pull_progress=_env_bool(src, "SUWAYOMI_PULL_PROGRESS", False),
             web_user=src.get("WEB_USER", "admin"),
             web_pass=src.get("WEB_PASS", suwayomi_pass),
             disable_web_auth=_env_bool(src, "DISABLE_WEB_AUTH", False),
@@ -195,7 +233,7 @@ class Settings:
             encode_workers=max(1, int(src.get("ENCODE_WORKERS") or min(12, max(4, (os.cpu_count() or 4) // 2)))),
             xtc_width=xtc_width,
             xtc_height=xtc_height,
-            xtc_bit_depth=1 if int(src.get("XTC_BIT_DEPTH", "1")) == 1 else 2,
+            xtc_bit_depth=raw_bd,
             xtc_layout_mode=src.get("XTC_LAYOUT_MODE", "smart_panels"),
             xtc_dither_mode=src.get("XTC_DITHER_MODE", "hybrid_ostro"),
             xtc_rtl=_env_bool(src, "XTC_RTL", True),
@@ -209,6 +247,16 @@ class Settings:
             xtc_embed_thumbnail=_env_bool(src, "XTC_EMBED_THUMBNAIL", False),
             xtc_bezel_insets=xtc_bezel_insets,
             xtc_footer_corner_pad=xtc_footer_corner_pad,
+            xtc_descreen_halftones=_env_bool(src, "XTC_DESCREEN_HALFTONES", True),
+            xtc_flat_field=_env_bool(src, "XTC_FLAT_FIELD", True),
+            xtc_contrast_color=_env_bool(src, "XTC_CONTRAST_COLOR", True),
+            xtc_typography_pack=_env_bool(src, "XTC_TYPOGRAPHY_PACK", False),
+            xtc_status_bar_top=int(src.get("XTC_STATUS_BAR_TOP", "0") or "0"),
+            xtc_status_bar_bottom=int(src.get("XTC_STATUS_BAR_BOTTOM", "0") or "0"),
+            xtc_keep_cover_upright=_env_bool(src, "XTC_KEEP_COVER_UPRIGHT", False),
+            xtc_spread_mode=src.get("XTC_SPREAD_MODE", "split").strip() or "split",
+            xtc_xth_levels=xtc_xth_levels,
+            xtc_detector=src.get("XTC_DETECTOR", "classical").strip() or "classical",
         )
         # Fail fast on invalid screen dimensions, bezel insets, or layout/dither modes at startup
         settings.to_encoder_config()

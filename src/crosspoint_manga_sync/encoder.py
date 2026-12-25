@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -17,6 +18,34 @@ from komapress import (
 from crosspoint_manga_sync.progress import ChapterSpan
 
 
+def _dir_sig_entries(root: Path) -> list[str]:
+    """Walk `root` following symlinked subdirectories safely (cycle-guarded by (dev, ino), skipping dangling links)."""
+    entries: list[str] = []
+    visited: set[tuple[int, int]] = set()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+        cur = Path(dirpath)
+        try:
+            dst = os.stat(cur)
+        except OSError:
+            dirnames[:] = []
+            continue
+        key = (dst.st_dev, dst.st_ino)
+        if key in visited:
+            dirnames[:] = []
+            continue
+        visited.add(key)
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for fname in sorted(f for f in filenames if not f.startswith(".")):
+            fp = cur / fname
+            try:
+                st = fp.stat()
+            except OSError:
+                continue
+            entries.append(f"{fp.relative_to(root).as_posix()}:{st.st_size}:{st.st_mtime_ns}")
+    entries.sort()
+    return entries
+
+
 def compute_volume_signature(
     items: list[tuple[str, str, Path]],
     config: EncoderConfig,
@@ -24,27 +53,38 @@ def compute_volume_signature(
     """Deterministic signature combining komapress encoder/container settings and input chapter mtimes/sizes."""
     container_flags = (
         f"pb={int(config.progress_bar)}:{config.progress_bar_height}:"
+        f"pbs={int(config.progress_bar_skip_cover)}:"
         f"pn={int(config.page_numbers)}:th={int(config.embed_thumbnail)}"
     )
     h = hashlib.sha1(f"komapress:{config.cache_signature()}:{container_flags}\n".encode("utf-8"))
     for label, _, p in items:
         if p.is_dir():
-            sig = ",".join(
-                f"{x.name}:{x.stat().st_size}:{int(x.stat().st_mtime)}"
-                for x in sorted(p.iterdir())
-                if x.is_file()
-            )
+            sig = ",".join(_dir_sig_entries(p))
         else:
-            st = p.stat()
-            sig = f"{st.st_size}:{int(st.st_mtime)}"
+            try:
+                st = p.stat()
+                sig = f"{st.st_size}:{st.st_mtime_ns}"
+            except OSError:
+                sig = "missing"
         h.update(f"{label}|{p.name}|{sig}\n".encode("utf-8", errors="ignore"))
     return h.hexdigest()[:16]
 
 
 def encode_chapter_cached(
-    source_path: Path, cache_dir: Path, config: EncoderConfig, *, workers: int = 1
+    source_path: Path,
+    cache_dir: Path,
+    config: EncoderConfig,
+    *,
+    workers: int = 1,
+    is_first_chapter: bool = True,
 ) -> list[bytes]:
-    return get_or_encode_chapter_cached(source_path, cache_dir, config=config, workers=workers)
+    return get_or_encode_chapter_cached(
+        source_path,
+        cache_dir,
+        config=config,
+        workers=workers,
+        is_first_chapter=is_first_chapter,
+    )
 
 
 def write_volume(

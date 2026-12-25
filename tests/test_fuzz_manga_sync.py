@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import math
 import random
 import urllib.parse
 import zipfile
@@ -607,11 +608,11 @@ def test_bug03_event_non_finite_booleans_and_negative_values(tmp_path: Path) -> 
         r_p = client.post(f"/s/{tok}/events/progress", json={"book": book, "page": bad_int})
         assert r_p.status_code in (200, 400), f"500 crash on page={bad_int!r}"
 
-    # 2) `ts="inf"` MUST NOT crash with 500, MUST NOT write `Infinity` to state.json, and MUST NOT DoS later events
+    # 2) `ts="inf"` MUST NOT crash with 500, MUST NOT persist non-finite floats, and MUST NOT DoS later events
     r_inf_ts = client.post(f"/s/{tok}/events/session", json={"book": book, "ts": "inf", "end_progress_bp": 5000})
     assert r_inf_ts.status_code in (200, 400)
-    raw_state = cfg.state_path.read_text(encoding="utf-8")
-    assert "Infinity" not in raw_state
+    reloaded = SyncState(cfg.state_path)
+    assert all(math.isfinite(p.updated_at) for p in reloaded.reading_progress.values())
     # Subsequent legitimate finite timestamp must still update progress!
     r_after = client.post(f"/s/{tok}/events/progress", json={"id": "ok2", "ts": 2000, "book": book, "page": 7})
     assert r_after.status_code == 200 and r_after.json().get("duplicate") is False
@@ -815,11 +816,12 @@ def test_bug10_event_payload_and_id_size_bounded(tmp_path: Path) -> None:
     tok = app.state.api_secret
     client = TestClient(app)
 
-    huge_id = "X" * 100_000
+    huge_id = "X" * 120_000
     resp = client.post(
         f"/s/{tok}/events/session",
         json={"id": huge_id, "ts": 1000, "book": "/Manga/Bounded/Vol 01.xtc", "end_progress_bp": 5000},
     )
     assert resp.status_code in (200, 400, 413)
     if cfg.state_path.exists():
-        assert cfg.state_path.stat().st_size < 16_384, "Oversized event_id bloated state.json!"
+        assert cfg.state_path.stat().st_size < 96_000, "Oversized event_id bloated SQLite state.db!"
+    assert all(len(eid) <= 128 for eid in app.state.sync_state._seen_event_ids)

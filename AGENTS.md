@@ -7,11 +7,13 @@ This document encodes the engineering principles, review architecture, and testi
 ## 1. Core Architectural Philosophy
 
 1. **First-Principles Correctness & Crash Consistency:**
-   - All persistent metadata writes (`state.json`, `.volumes.json`, `secret.txt`) must be **atomic** (unique sibling temp file + flush + `os.replace`) and **thread-safe** under concurrent streaming downloads, event webhooks, and background sync cycles.
+   - Persistent server state lives in transactional SQLite WAL (`state.db`, `PRAGMA page_size = 4096`) with per-row JSON decode resilience, durable `pending_suwayomi_writebacks` retry queuing, and nanosecond-stamped corrupt DB/JSON quarantine recovery.
+   - Sidecar metadata writes (`.volumes.json`, `secret.txt`) must be **atomic** (unique sibling temp file + flush + `os.replace`) and **thread-safe** under concurrent streaming downloads, event webhooks, and background sync cycles.
+   - Download completion checks `(size_bytes, mtime_ns, inode)` of the exact file descriptor actually streamed (preventing TOCTOU stale-signature marking), and bundle trackers refresh TTL on active progress without degrading expired bundles into non-atomic commits.
    - Transient upstream failures (e.g., Suwayomi restart or timeout) must **never** wipe out the live device catalog.
-   - Corrupt JSON state files on disk must recover gracefully (quarantining the corrupt copy rather than crashing startup).
-2. **Chapter-Level Progress Invariant (Volume Change Safety):**
-   - CrossPoint tracks `.xtc` reading position by 0-indexed page number in `/.crosspoint/xtc_<hash>/progress.bin`.
+2. **Chapter-Level Progress Invariant (Volume Change & Two-Way Suwayomi Safety):**
+   - CrossPoint tracks `.xtc` reading position by 0-indexed page number in `/.crosspoint/xtc_<hash>/progress.bin`, while Suwayomi tracks source manga pages per chapter (`lastPageRead`, `pageCount`).
+   - **Proportional Mapping & Non-Destructive Writeback:** Map between packed e-ink screens and source manga pages proportionally (`xtc_screen_to_source_page` / `source_page_to_xtc_screen`), never clobbering `isRead: true` on mid-chapter re-reads or rewinds, marking prior-volume chapters read when advancing across volumes, and retrying failed GraphQL mutations durably via `pending_suwayomi_writebacks`.
    - **Append-only volume growth** (earlier chapter page spans unchanged): preserve the reader's exact page and leave `progress.bin` untouched so offline page turns are never clobbered.
    - **Layout / encoder / chapter change** (prefix chapter page offsets shifted or rebuilt): resolve the reader's active chapter against the on-device volume snapshot and **revert cleanly to the first page (`start_page`) of that chapter** in the new volume.
    - Deliver progress remaps strictly through CrossPoint's sanctioned public plugin surfaces (`device.json` declarative `events`, `<book>.meta.json` sidecars with `require_meta`, and companion `plugin.js`), never bypassing firmware path guards.
@@ -47,12 +49,13 @@ Tests in `tests/` must verify:
 
 ## 4. Required Verification Gate Before Commit / Tag
 
-Every commit or release tag must pass all 6 CI gates cleanly:
+Every commit or release tag must pass all 8 CI gates cleanly:
 
 1. Code architecture, 4-layer DAG, complexity & hygiene gate (`make arch` / `python scripts/check_architecture.py`)
-2. Static lint (`make lint` / `ruff check src tests benchmarks scripts`)
+2. Static lint & type check (`make lint` / `ruff check src tests benchmarks scripts` & `mypy src`)
 3. Full test & protocol fuzz suite across Python 3.11–3.13 (`make test` / `pytest -v`)
 4. CrossPoint plugin manifest/contract & Node JS syntax check (`make plugin-check` / `node --check`)
 5. Wheel & sdist packaging + clean sdist install smoke test (`make build`)
 6. Performance, complexity-scaling & peak-memory benchmark gate (`make bench` / `python benchmarks/bench_ci.py --check`)
-7. Docker image build & health smoke check (when `Dockerfile` or dependencies change)
+7. Live Playwright Chromium Dashboard E2E (`node tests/e2e/test_dashboard.spec.mjs`)
+8. Docker image build & health smoke check (when `Dockerfile` or dependencies change)

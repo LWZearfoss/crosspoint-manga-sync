@@ -18,6 +18,7 @@ import math
 import re
 import struct
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,15 +27,37 @@ _LIBSTDCXX_MURMUR2_SEED = 0xC70F6907
 _LIBSTDCXX_MURMUR2_M = 0x5BD1E995
 
 
+_VULGAR_DIGITS: dict[str, str] = {
+    "½": "5", "¼": "25", "¾": "75", "⅓": "33", "⅔": "67",
+    "⅕": "2", "⅖": "4", "⅗": "6", "⅘": "8", "⅙": "17", "⅚": "83",
+    "⅛": "125", "⅜": "375", "⅝": "625", "⅞": "875",
+}
+_VULGAR_AFTER_DIGIT_RE = re.compile(r"(?<=\d)\s*([¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])")
+_VULGAR_STANDALONE_RE = re.compile(r"([¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])")
+
+
+def normalize_vulgar_fractions(text: str) -> str:
+    """Convert vulgar fractions before NFKC so 'Ch. 1 ½'=='Ch. 1½'=='Ch. 1.5' and 'Extra ½'=='Extra 0.5'."""
+    s = _VULGAR_AFTER_DIGIT_RE.sub(lambda m: "." + _VULGAR_DIGITS[m.group(1)], text)
+    return _VULGAR_STANDALONE_RE.sub(lambda m: "0." + _VULGAR_DIGITS[m.group(1)], s)
+
+
+def norm_alnum_decimal_key(text: str) -> str:
+    """Unicode-preserving alphanumeric normalization keeping decimal fractions ('1.5'/'1½' vs '15'/'112') distinct."""
+    s = unicodedata.normalize("NFKC", normalize_vulgar_fractions(text)).casefold()
+    return re.sub(r"(?:[^\w.]+|(?<!\d)\.|(?<=\d)\.(?!\d))", "", s).replace("_", "")
+
+
 def _norm_chapter_key(text: str) -> str:
-    """Unicode-preserving canonical chapter key (handles CJK, 'Ch. 3' == 'Chapter 03', and decimal '1.5' != '15')."""
-    s = unicodedata.normalize("NFKC", text).casefold().strip()
+    """Unicode-preserving canonical chapter key (handles CJK '第01話'=='第1話', 'Chapter_01'=='Chapter 01', '1 ½'=='1.5')."""
+    s = unicodedata.normalize("NFKC", normalize_vulgar_fractions(text)).casefold().strip()
     if not s:
         return ""
+    s = s.replace("_", " ").replace("\u2044", "/")
     s = re.sub(r"\b(?:chapter|chap|ch)\.?\s*0*(\d+)", r"ch\1", s)
-    s = re.sub(r"(?<!\.)\b0+(\d+)", r"\1", s)
+    s = re.sub(r"(?<![.\d])0+(\d+)", r"\1", s)
     # Preserve decimal dots flanked on both sides by digits so 'Chapter 1.5' never collides with 'Chapter 15'
-    return re.sub(r"(?:[^\w.]+|(?<!\d)\.|(?<=\d)\.(?!\d))", "", s).replace("_", "")
+    return re.sub(r"(?:[^\w./]+|(?<!\d)\.|(?<=\d)\.(?!\d))", "", s)
 
 
 def libstdcxx_hash_bytes_32(data: bytes, seed: int = _LIBSTDCXX_MURMUR2_SEED) -> int:
@@ -80,12 +103,12 @@ def crosspoint_progress_path(rel_path: str, subdir: str = "Manga") -> str:
 
 
 def rel_path_from_book_path(book_path: str, subdir: str = "Manga") -> str | None:
-    """Extract normalized `<slug>/<Vol XX.xtc>` from a CrossPoint SD path like `/Manga/<slug>/<file>`."""
-    raw = book_path.strip()
+    """Extract NFC-normalized `<slug>/<Vol XX.xtc>` from a CrossPoint SD path like `/Manga/<slug>/<file>`."""
+    raw = unicodedata.normalize("NFC", book_path.strip())
     if not raw or "\x00" in raw or "\\" in raw or ".." in raw or any(ord(ch) < 32 for ch in raw):
         return None
     norm = "/" + raw.lstrip("/")
-    prefix = f"/{subdir.strip('/')}/" if subdir.strip("/") else "/"
+    prefix = f"/{unicodedata.normalize('NFC', subdir.strip('/'))}/" if subdir.strip("/") else "/"
     if not norm.startswith(prefix):
         return None
     rel = norm[len(prefix) :].lstrip("/")
@@ -116,22 +139,47 @@ class ChapterSpan:
     label: str
     start_page: int
     end_page: int
+    suwayomi_chapter_id: int | None = None
+    source_page_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "label": self.label,
             "start_page": self.start_page,
             "end_page": self.end_page,
         }
+        if self.suwayomi_chapter_id is not None:
+            out["suwayomi_chapter_id"] = self.suwayomi_chapter_id
+        if self.source_page_count > 0:
+            out["source_page_count"] = self.source_page_count
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ChapterSpan:
+        raw_sid = data.get("suwayomi_chapter_id")
+        sid: int | None = None
+        if raw_sid is not None and not isinstance(raw_sid, bool):
+            try:
+                parsed = int(raw_sid)
+                if parsed > 0:
+                    sid = parsed
+            except (TypeError, ValueError):
+                sid = None
+        raw_spc = data.get("source_page_count")
+        spc = 0
+        if raw_spc is not None and not isinstance(raw_spc, bool):
+            try:
+                spc = max(0, int(raw_spc))
+            except (TypeError, ValueError):
+                spc = 0
         return cls(
             name=str(data.get("name", "")),
             label=str(data.get("label", "")),
             start_page=max(0, int(data.get("start_page", 0))),
             end_page=max(0, int(data.get("end_page", 0))),
+            suwayomi_chapter_id=sid,
+            source_page_count=spc,
         )
 
 
@@ -174,9 +222,12 @@ class ReadingProgress:
     total_pages: int
     updated_at: float
     source_event: str = "reader.exit"
+    ts_is_rtc: bool = True
+    rtc_updated_at: float = 0.0
+    suwayomi_chapter_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "rel_path": self.rel_path,
             "volume_signature": self.volume_signature,
             "chapter_name": self.chapter_name,
@@ -187,10 +238,39 @@ class ReadingProgress:
             "total_pages": self.total_pages,
             "updated_at": self.updated_at,
             "source_event": self.source_event,
+            "ts_is_rtc": self.ts_is_rtc,
+            "rtc_updated_at": self.rtc_updated_at if self.rtc_updated_at > 0.0 else (self.updated_at if self.ts_is_rtc else 0.0),
         }
+        if self.suwayomi_chapter_id is not None:
+            out["suwayomi_chapter_id"] = self.suwayomi_chapter_id
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ReadingProgress:
+        upd = float(data.get("updated_at", 0.0))
+        raw_rtc = data.get("ts_is_rtc")
+        ts_rtc = bool(raw_rtc) if raw_rtc is not None else (upd > 0.0)
+        raw_rtc_ts = data.get("rtc_updated_at")
+        if raw_rtc_ts is not None and not isinstance(raw_rtc_ts, bool):
+            try:
+                rtc_ts = float(raw_rtc_ts)
+                if not math.isfinite(rtc_ts) or rtc_ts < 0.0:
+                    rtc_ts = 0.0
+            except (TypeError, ValueError):
+                rtc_ts = 0.0
+        else:
+            rtc_ts = upd if ts_rtc else 0.0
+        if rtc_ts == 0.0 and ts_rtc and upd > 0.0:
+            rtc_ts = upd
+        raw_sid = data.get("suwayomi_chapter_id")
+        sid: int | None = None
+        if raw_sid is not None and not isinstance(raw_sid, bool):
+            try:
+                parsed_sid = int(raw_sid)
+                if parsed_sid > 0:
+                    sid = parsed_sid
+            except (TypeError, ValueError):
+                sid = None
         return cls(
             rel_path=str(data.get("rel_path", "")),
             volume_signature=str(data.get("volume_signature", "")),
@@ -200,8 +280,11 @@ class ReadingProgress:
             page_in_volume=max(0, int(data.get("page_in_volume", 0))),
             page_in_chapter=max(0, int(data.get("page_in_chapter", 0))),
             total_pages=max(0, int(data.get("total_pages", 0))),
-            updated_at=float(data.get("updated_at", 0.0)),
+            updated_at=upd,
             source_event=str(data.get("source_event", "reader.exit")),
+            ts_is_rtc=ts_rtc,
+            rtc_updated_at=rtc_ts,
+            suwayomi_chapter_id=sid,
         )
 
 
@@ -259,34 +342,50 @@ class ProgressRemapResult:
 
 
 def page_index_from_percent(percent: float, page_count: int) -> int:
-    """Invert CrossPoint's `Xtc::calculateProgress`: `pct = ((page + 1) * 100) // page_count`."""
+    """Invert CrossPoint's `Xtc::calculateProgress` via the Lean-4-proved monotone Galois left adjoint."""
     if page_count <= 1:
         return 0
     raw = float(percent)
     if not math.isfinite(raw):
         return 0
     pct = max(0.0, min(100.0, raw))
-    if pct <= 0.0:
+    return page_index_from_bp(int(round(pct * 100.0)), page_count)
+
+
+def xtc_screen_to_source_page(ch: ChapterSpan, screen_in_chapter: int) -> int:
+    """Map a 0-indexed rendered XTC screen offset within `ch` back to Suwayomi's source-page index."""
+    sc = max(0, int(screen_in_chapter))
+    spc = max(0, int(ch.source_page_count))
+    if spc <= 0:
+        return sc
+    if spc == 1:
         return 0
-    if pct >= 100.0:
-        return page_count - 1
-    # Pick the lowest 0-indexed page whose floor-percentage matches `int(pct)` (safe lower bound in chapter)
-    est = int((pct * page_count) / 100.0)
-    est = max(0, min(page_count - 1, est))
-    # Refine against exact integer formula ((p + 1) * 100) // page_count
-    target_i = int(pct)
-    while est > 0 and (((est) * 100) // page_count) >= target_i:
-        est -= 1
-    while est + 1 < page_count and (((est + 1) * 100) // page_count) < target_i:
-        est += 1
-    return est
+    xtc_len = max(1, ch.end_page - ch.start_page + 1)
+    if xtc_len == 1:
+        return 0
+    clamped = min(sc, xtc_len - 1)
+    return max(0, min(spc - 1, int(round(clamped * (spc - 1) / float(xtc_len - 1)))))
+
+
+def source_page_to_xtc_screen(ch: ChapterSpan, source_page: int) -> int:
+    """Map a 0-indexed Suwayomi source page (`lastPageRead`) into a 0-indexed volume XTC screen."""
+    sp = max(0, int(source_page))
+    spc = max(0, int(ch.source_page_count))
+    xtc_len = max(1, ch.end_page - ch.start_page + 1)
+    if spc == 1 or xtc_len <= 1:
+        return ch.start_page
+    if spc == 0:
+        return min(ch.end_page, ch.start_page + sp)
+    clamped = min(sp, spc - 1)
+    rel = int(round(clamped * (xtc_len - 1) / float(spc - 1)))
+    return max(ch.start_page, min(ch.end_page, ch.start_page + rel))
 
 
 def page_index_from_bp(progress_bp: int, page_count: int) -> int:
     """Convert CrossPoint `reader.session` basis points (`0..10000`) to 0-indexed page.
 
-    CrossPoint 2.1.0 `XtcReaderActivity` reports floored whole-percent basis points
-    `(((page + 1) * 100) // page_count) * 100`, while high-res readers report `0..10000`.
+    Unified branch-free Galois left adjoint (`ceil(bp * N / 10000) - 1`), formally proved monotone in Lean 4
+    over all `bp in 0..10000` and exact on CrossPoint's floored `(((page + 1) * 100) // N) * 100` reports.
     """
     if page_count <= 1:
         return 0
@@ -295,10 +394,7 @@ def page_index_from_bp(progress_bp: int, page_count: int) -> int:
         return 0
     if bp >= 10000:
         return page_count - 1
-    if bp % 100 == 0:
-        return page_index_from_percent(bp / 100.0, page_count)
-    est = int(round((bp * page_count) / 10000.0)) - 1
-    return max(0, min(page_count - 1, est))
+    return max(0, min(page_count - 1, ((bp * page_count + 9999) // 10000) - 1))
 
 
 def locate_chapter_for_page(chapters: tuple[ChapterSpan, ...] | list[ChapterSpan], page_index: int) -> tuple[int, ChapterSpan] | None:
@@ -315,9 +411,19 @@ def locate_chapter_for_page(chapters: tuple[ChapterSpan, ...] | list[ChapterSpan
 
 
 def _chapters_match(a: ChapterSpan, b: ChapterSpan) -> bool:
+    if (
+        a.suwayomi_chapter_id is not None and b.suwayomi_chapter_id is not None
+        and a.suwayomi_chapter_id > 0 and b.suwayomi_chapter_id > 0
+    ):
+        return a.suwayomi_chapter_id == b.suwayomi_chapter_id
     an, bn = _norm_chapter_key(a.name), _norm_chapter_key(b.name)
     if an and bn:
-        return an == bn
+        if an != bn:
+            return False
+        al, bl = _norm_chapter_key(a.label), _norm_chapter_key(b.label)
+        if al and bl and al != bl:
+            return False
+        return True
     if a.name.strip() and b.name.strip():
         return a.name.strip().casefold() == b.name.strip().casefold()
     al, bl = _norm_chapter_key(a.label), _norm_chapter_key(b.label)
@@ -325,36 +431,63 @@ def _chapters_match(a: ChapterSpan, b: ChapterSpan) -> bool:
 
 
 def _find_matching_chapter(
-    chapters: tuple[ChapterSpan, ...] | list[ChapterSpan],
+    chapters: Sequence[ChapterSpan],
     target_name: str,
     target_label: str,
+    *,
+    target_chapter_id: int | None = None,
+    preferred_index: int | None = None,
 ) -> tuple[int, ChapterSpan] | None:
+    # 1) Unique Suwayomi chapter ID lookup first (aligns with ProgressModel.lean & resolves duplicate "Extra" names!)
+    if target_chapter_id is not None and target_chapter_id > 0:
+        for idx, ch in enumerate(chapters):
+            if ch.suwayomi_chapter_id is not None and ch.suwayomi_chapter_id == target_chapter_id:
+                return idx, ch
+
     norm_name = _norm_chapter_key(target_name)
     norm_label = _norm_chapter_key(target_label)
+
+    def _pick_best(cands: list[tuple[int, ChapterSpan]]) -> tuple[int, ChapterSpan]:
+        if len(cands) == 1:
+            return cands[0]
+        if norm_label:
+            by_lbl = [c for c in cands if _norm_chapter_key(c[1].label) == norm_label]
+            if len(by_lbl) == 1:
+                return by_lbl[0]
+            if by_lbl:
+                cands = by_lbl
+        if preferred_index is not None:
+            return min(cands, key=lambda c: (abs(c[0] - preferred_index), c[0]))
+        return cands[0]
+
     if norm_name:
-        for idx, ch in enumerate(chapters):
-            if _norm_chapter_key(ch.name) == norm_name:
-                return idx, ch
+        matches = [(idx, ch) for idx, ch in enumerate(chapters) if _norm_chapter_key(ch.name) == norm_name]
+        if matches:
+            return _pick_best(matches)
     elif target_name.strip():
         tn = target_name.strip().casefold()
-        for idx, ch in enumerate(chapters):
-            if ch.name.strip().casefold() == tn:
-                return idx, ch
+        matches = [(idx, ch) for idx, ch in enumerate(chapters) if ch.name.strip().casefold() == tn]
+        if matches:
+            return _pick_best(matches)
     if norm_label and not target_name.strip():
-        for idx, ch in enumerate(chapters):
-            if _norm_chapter_key(ch.label) == norm_label:
-                return idx, ch
+        matches = [(idx, ch) for idx, ch in enumerate(chapters) if _norm_chapter_key(ch.label) == norm_label]
+        if matches:
+            return _pick_best(matches)
     if norm_label:
         # Secondary match by label ONLY when target chapter had no matching name anywhere AND the candidate has no conflicting name
-        for idx, ch in enumerate(chapters):
-            if _norm_chapter_key(ch.label) == norm_label and (not ch.name.strip() or not target_name.strip()):
-                return idx, ch
+        matches = [
+            (idx, ch)
+            for idx, ch in enumerate(chapters)
+            if _norm_chapter_key(ch.label) == norm_label and (not ch.name.strip() or not target_name.strip())
+        ]
+        if matches:
+            return _pick_best(matches)
     return None
 
 
 def is_prefix_append_compatible(
-    old_chapters: tuple[ChapterSpan, ...] | list[ChapterSpan],
-    new_chapters: tuple[ChapterSpan, ...] | list[ChapterSpan],
+    old_chapters: Sequence[ChapterSpan],
+    new_chapters: Sequence[ChapterSpan],
     active_chapter_index: int,
 ) -> bool:
     """Return True ONLY when every chapter `0..active_chapter_index` has identical identity & page offsets."""
@@ -377,10 +510,10 @@ def resolve_volume_change_progress(
     old_snapshot: VolumeSnapshot | None,
     new_rel_path: str,
     new_signature: str,
-    new_chapters: tuple[ChapterSpan, ...] | list[ChapterSpan],
+    new_chapters: Sequence[ChapterSpan],
     new_page_count: int,
     *,
-    fallback_series_volumes: list[tuple[str, tuple[ChapterSpan, ...] | list[ChapterSpan]]] | None = None,
+    fallback_series_volumes: Sequence[tuple[str, Sequence[ChapterSpan]]] | None = None,
 ) -> ProgressRemapResult:
     """Decide whether a volume update preserves exact page or reverts to the active chapter's first page.
 
@@ -424,7 +557,10 @@ def resolve_volume_change_progress(
         )
 
     # Volume changed! Revert to the FIRST PAGE (`start_page`) of the reader's active chapter!
-    matched = _find_matching_chapter(new_chapters, progress.chapter_name, progress.chapter_label)
+    matched = _find_matching_chapter(
+        new_chapters, progress.chapter_name, progress.chapter_label,
+        target_chapter_id=progress.suwayomi_chapter_id, preferred_index=progress.chapter_index,
+    )
     if matched is not None:
         _, ch = matched
         target_p = max(0, min(max(0, new_page_count - 1), ch.start_page))
@@ -443,7 +579,10 @@ def resolve_volume_change_progress(
         for sib_rel, sib_chaps in fallback_series_volumes:
             if sib_rel == new_rel_path:
                 continue
-            sib_match = _find_matching_chapter(sib_chaps, progress.chapter_name, progress.chapter_label)
+            sib_match = _find_matching_chapter(
+                sib_chaps, progress.chapter_name, progress.chapter_label,
+                target_chapter_id=progress.suwayomi_chapter_id, preferred_index=progress.chapter_index,
+            )
             if sib_match is not None:
                 _, ch = sib_match
                 return ProgressRemapResult(

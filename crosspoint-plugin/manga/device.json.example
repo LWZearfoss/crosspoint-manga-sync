@@ -2,7 +2,7 @@
   "title": "Manga Sync",
   "description": "Download & sync manga volumes over Wi-Fi.",
   "author": "CrossPoint Manga Sync",
-  "version": "2.3.0",
+  "version": "3.0.0",
   "browse": {
     "format": "json",
     "url": "https://manga-sync.example.com/s/YOUR_API_SECRET/updates?page={page}&limit={limit}",
@@ -56,7 +56,7 @@
         "headers": {
           "Content-Type": "application/json"
         },
-        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"end_progress_bp\":\"{event.end_progress_bp}\",\"start_progress_bp\":\"{event.start_progress_bp}\",\"duration_seconds\":\"{event.duration_seconds}\"}"
+        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"signature\":\"{meta.signature}\",\"end_progress_bp\":\"{event.end_progress_bp}\",\"start_progress_bp\":\"{event.start_progress_bp}\",\"duration_seconds\":\"{event.duration_seconds}\"}"
       }
     },
     "reader.exit": {
@@ -67,7 +67,7 @@
         "headers": {
           "Content-Type": "application/json"
         },
-        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"percent\":\"{event.percent}\",\"end_percent\":\"{event.end_percent}\",\"source\":\"reader.exit\"}"
+        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"signature\":\"{meta.signature}\",\"percent\":\"{event.percent}\",\"end_percent\":\"{event.end_percent}\",\"source\":\"reader.exit\"}"
       }
     },
     "sleep.enter": {
@@ -78,7 +78,7 @@
         "headers": {
           "Content-Type": "application/json"
         },
-        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"percent\":\"{event.percent}\",\"end_percent\":\"{event.end_percent}\",\"source\":\"sleep.enter\"}"
+        "body": "{\"id\":\"{event.id}\",\"ts\":\"{event.ts}\",\"book\":\"{event.book}\",\"signature\":\"{meta.signature}\",\"percent\":\"{event.percent}\",\"end_percent\":\"{event.end_percent}\",\"source\":\"sleep.enter\"}"
       }
     },
     "book.downloaded": {

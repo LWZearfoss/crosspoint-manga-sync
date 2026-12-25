@@ -15,6 +15,10 @@ services:
   crosspoint-manga-sync:
     build: .
     container_name: crosspoint-manga-sync
+    environment:
+      # Optional: match your NAS host user/group IDs for bind-mounted /config and /data
+      - PUID=1000
+      - PGID=1000
     env_file:
       - .env
     volumes:

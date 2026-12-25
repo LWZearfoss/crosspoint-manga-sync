@@ -15,10 +15,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Install ruff
-        run: python -m pip install --upgrade pip ruff
+      - name: Install ruff & mypy
+        run: python -m pip install --upgrade pip ruff mypy fastapi httpx uvicorn
       - name: Lint with ruff
         run: ruff check src tests benchmarks scripts
+      - name: Static type check with mypy
+        run: mypy src
       - name: Run AST architecture, 4-layer DAG & hygiene gate
         run: python scripts/check_architecture.py
 
@@ -36,11 +38,13 @@ jobs:
           python -m build
           tar -tzf dist/crosspoint_manga_sync-*.tar.gz | grep -q "src/crosspoint_manga_sync/progress.py"
           python -m zipfile -l dist/crosspoint_manga_sync-*.whl | grep -q "crosspoint_manga_sync/app.py"
-      - name: Verify clean install from sdist against komapress@v2.3.0
+      - name: Verify clean install from sdist against komapress@v3.0.0
         run: |
-          KOMAPRESS_REQUIRE_NATIVE=1 python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v2.3.0"
+          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
           python -m pip install dist/crosspoint_manga_sync-*.tar.gz
           python -c "import komapress, crosspoint_manga_sync; assert komapress.is_native_available(); print(crosspoint_manga_sync.__version__)"
+      - name: Verify docker-entrypoint.sh syntax
+        run: sh -n docker-entrypoint.sh
 
   python-tests:
     name: Python ${{ matrix.python-version }} (Tests & Protocol Fuzzing)
@@ -54,12 +58,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install komapress@v2.3.0 and crosspoint-manga-sync
-        env:
-          KOMAPRESS_REQUIRE_NATIVE: "1"
+      - name: Install komapress@v3.0.0 and crosspoint-manga-sync
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v2.3.0"
+          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
           python -m pip install ".[dev]"
       - name: Run pytest suite
         run: pytest -v
@@ -106,12 +108,31 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Install komapress@v2.3.0 and crosspoint-manga-sync
-        env:
-          KOMAPRESS_REQUIRE_NATIVE: "1"
+      - name: Install komapress@v3.0.0 and crosspoint-manga-sync
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v2.3.0"
+          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
           python -m pip install .
       - name: Run deterministic performance, complexity-scaling & peak-memory gate
         run: python benchmarks/bench_ci.py --check
+
+  playwright-e2e:
+    name: Dashboard Playwright Chromium E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install komapress@v3.0.0, crosspoint-manga-sync & Playwright Chromium
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
+          python -m pip install .
+          npm install --no-save playwright
+          npx playwright install chromium
+      - name: Run live Dashboard Chromium E2E
+        run: node tests/e2e/test_dashboard.spec.mjs

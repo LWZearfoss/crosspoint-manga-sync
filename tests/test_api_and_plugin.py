@@ -68,9 +68,9 @@ def test_dashboard_auth_fail_closed_and_plugin_zip(tmp_path: Path):
             names = set(zf.namelist())
             assert {"manga/manifest.json", "manga/device.json", "manga/plugin.js", "manga/README.md"} <= names
             man = json.loads(zf.read("manga/manifest.json"))
-            assert man["version"] == "2.3.0"
+            assert man["version"] == "3.0.0"
             dev = json.loads(zf.read("manga/device.json"))
-            assert dev["version"] == "2.3.0"
+            assert dev["version"] == "3.0.0"
             assert f"https://sync.example.com/s/{secret}/updates" in dev["browse"]["url"]
             assert dev["download"]["bundle"]["subdir"] == "Manga"
             evs = dev["events"]
@@ -280,9 +280,10 @@ def test_persistent_session_cookie_login_and_suwayomi_jwt_fallback(tmp_path: Pat
         expired_tok = create_session_token(app.state.api_secret, cfg, now=1.0)
         assert verify_session_token(expired_tok, app.state.api_secret, cfg) is False
 
-        # Logout clears session cookie cleanly
+        # Logout rejects headerless cross-site POST (require_signal=True) and clears session cookie on same-origin POST
         client.cookies.set(SESSION_COOKIE, cookie_val)
-        r_out = client.post("/logout", follow_redirects=False)
+        assert client.post("/logout", follow_redirects=False).status_code == 403
+        r_out = client.post("/logout", headers={"Origin": "https://testserver"}, follow_redirects=False)
         assert r_out.status_code == 303 and r_out.headers["location"] == "/login"
 
     # Suwayomi UI_LOGIN JWT fallback, null refreshToken, HTML 200 error, pass rotation & Basic fallback

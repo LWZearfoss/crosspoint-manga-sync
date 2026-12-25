@@ -31,19 +31,29 @@ def _build_companion_plugin_js(base_url: str) -> str:
         "      const data = JSON.parse(res.body || '{}');\n"
         "      const resets = Array.isArray(data.resets) ? data.resets : [];\n"
         "      const applied = [];\n"
-        "      for (const item of resets) {\n"
-        "        if (!item || !item.dest || !item.progress_b64) continue;\n"
-        "        await api.writeFile(item.dest, item.progress_b64);\n"
-        "        applied.push({ rel_path: item.rel_path, signature: item.signature || '' });\n"
+        "      let writeErr = null;\n"
+        "      try {\n"
+        "        for (const item of resets) {\n"
+        "          if (!item || !item.dest || !item.progress_b64) continue;\n"
+        "          await api.writeFile(item.dest, item.progress_b64);\n"
+        "          applied.push({ rel_path: item.rel_path, signature: item.signature || '' });\n"
+        "        }\n"
+        "      } catch (err) {\n"
+        "        writeErr = err;\n"
+        "      } finally {\n"
+        "        if (applied.length > 0) {\n"
+        "          const ackRes = await api.relay(\n"
+        "            'POST',\n"
+        "            MANGA_SYNC_BASE + '/progress-ack',\n"
+        "            { 'Content-Type': 'application/json' },\n"
+        "            JSON.stringify({ applied: applied })\n"
+        "          );\n"
+        "          if (!writeErr && (!ackRes || ackRes.status < 200 || ackRes.status >= 300)) {\n"
+        "            throw new Error('Failed to acknowledge progress resets (' + (ackRes ? ackRes.status : 'no response') + ')');\n"
+        "          }\n"
+        "        }\n"
         "      }\n"
-        "      if (applied.length > 0) {\n"
-        "        await api.relay(\n"
-        "          'POST',\n"
-        "          MANGA_SYNC_BASE + '/progress-ack',\n"
-        "          { 'Content-Type': 'application/json' },\n"
-        "          JSON.stringify({ applied: applied })\n"
-        "        );\n"
-        "      }\n"
+        "      if (writeErr) throw writeErr;\n"
         "      return { applied: applied.length, total: resets.length };\n"
         "    }\n"
         "    if (api && typeof api.registerAction === 'function') {\n"
@@ -86,13 +96,13 @@ def build_plugin_files(settings: Settings, api_secret: str) -> dict[str, str]:
         "title": "Manga Sync",
         "description": f"Sync subscribed manga volumes ({dims}) & chapter progress over Wi-Fi.",
         "author": settings.plugin_author,
-        "version": "2.3.0",
+        "version": "3.0.0",
     }
     device = {
         "title": "Manga Sync",
         "description": f"Download & sync manga volumes ({dims}) over Wi-Fi.",
         "author": settings.plugin_author,
-        "version": "2.3.0",
+        "version": "3.0.0",
         "browse": {
             "format": "json",
             "url": f"{base}/updates?page={{page}}&limit={{limit}}",
@@ -146,6 +156,7 @@ def build_plugin_files(settings: Settings, api_secret: str) -> dict[str, str]:
                     "headers": {"Content-Type": "application/json"},
                     "body": (
                         '{"id":"{event.id}","ts":"{event.ts}","book":"{event.book}",'
+                        '"signature":"{meta.signature}",'
                         '"end_progress_bp":"{event.end_progress_bp}","start_progress_bp":"{event.start_progress_bp}",'
                         '"duration_seconds":"{event.duration_seconds}"}'
                     ),
@@ -159,6 +170,7 @@ def build_plugin_files(settings: Settings, api_secret: str) -> dict[str, str]:
                     "headers": {"Content-Type": "application/json"},
                     "body": (
                         '{"id":"{event.id}","ts":"{event.ts}","book":"{event.book}",'
+                        '"signature":"{meta.signature}",'
                         '"percent":"{event.percent}","end_percent":"{event.end_percent}","source":"reader.exit"}'
                     ),
                 },
@@ -171,6 +183,7 @@ def build_plugin_files(settings: Settings, api_secret: str) -> dict[str, str]:
                     "headers": {"Content-Type": "application/json"},
                     "body": (
                         '{"id":"{event.id}","ts":"{event.ts}","book":"{event.book}",'
+                        '"signature":"{meta.signature}",'
                         '"percent":"{event.percent}","end_percent":"{event.end_percent}","source":"sleep.enter"}'
                     ),
                 },
@@ -188,7 +201,7 @@ def build_plugin_files(settings: Settings, api_secret: str) -> dict[str, str]:
         },
     }
     lines = [
-        f"Manga Sync ({settings.device_name}) v2.3.0",
+        f"Manga Sync ({settings.device_name}) v3.0.0",
         "",
         "1. Copy this 'manga' folder into /plugins/manga/ on your CrossPoint SD card.",
         "2. On device, open Home -> Plugins -> Manga Sync.",

@@ -127,9 +127,9 @@ def test_auto_encode_workers_and_page_parallel_distribution(tmp_path: Path, monk
 
     orig_enc = suw.encode_chapter_cached
 
-    def _spy(source_path, cache_dir, config, *, workers=1):
+    def _spy(source_path, cache_dir, config, *, workers=1, is_first_chapter=True):
         seen_workers.append(workers)
-        return orig_enc(source_path, cache_dir, config, workers=workers)
+        return orig_enc(source_path, cache_dir, config, workers=workers, is_first_chapter=is_first_chapter)
 
     monkeypatch.setattr(suw, "encode_chapter_cached", _spy)
     s_par = Settings(
