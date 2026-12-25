@@ -20,6 +20,7 @@ import struct
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 # GCC libstdc++ 32-bit _Hash_bytes seed (size_t == 4, little-endian, ESP32-C3 / RISC-V / Xtensa)
@@ -34,30 +35,37 @@ _VULGAR_DIGITS: dict[str, str] = {
 }
 _VULGAR_AFTER_DIGIT_RE = re.compile(r"(?<=\d)\s*([¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])")
 _VULGAR_STANDALONE_RE = re.compile(r"([¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])")
+_NON_ALNUM_DEC_RE = re.compile(r"(?:[^\w.]+|(?<!\d)\.|(?<=\d)\.(?!\d))")
+_CHAP_PREFIX_RE = re.compile(r"\b(?:chapter|chap|ch)\.?\s*0*(\d+)")
+_LEADING_ZERO_RE = re.compile(r"(?<![.\d])0+(\d+)")
+_NON_CHAP_KEY_RE = re.compile(r"(?:[^\w./]+|(?<!\d)\.|(?<=\d)\.(?!\d))")
 
 
 def normalize_vulgar_fractions(text: str) -> str:
     """Convert vulgar fractions before NFKC so 'Ch. 1 ½'=='Ch. 1½'=='Ch. 1.5' and 'Extra ½'=='Extra 0.5'."""
+    if text.isascii():
+        return text
     s = _VULGAR_AFTER_DIGIT_RE.sub(lambda m: "." + _VULGAR_DIGITS[m.group(1)], text)
     return _VULGAR_STANDALONE_RE.sub(lambda m: "0." + _VULGAR_DIGITS[m.group(1)], s)
 
 
 def norm_alnum_decimal_key(text: str) -> str:
     """Unicode-preserving alphanumeric normalization keeping decimal fractions ('1.5'/'1½' vs '15'/'112') distinct."""
-    s = unicodedata.normalize("NFKC", normalize_vulgar_fractions(text)).casefold()
-    return re.sub(r"(?:[^\w.]+|(?<!\d)\.|(?<=\d)\.(?!\d))", "", s).replace("_", "")
+    s = text.lower() if text.isascii() else unicodedata.normalize("NFKC", normalize_vulgar_fractions(text)).casefold()
+    return _NON_ALNUM_DEC_RE.sub("", s).replace("_", "")
 
 
+@lru_cache(maxsize=4096)
 def _norm_chapter_key(text: str) -> str:
     """Unicode-preserving canonical chapter key (handles CJK '第01話'=='第1話', 'Chapter_01'=='Chapter 01', '1 ½'=='1.5')."""
-    s = unicodedata.normalize("NFKC", normalize_vulgar_fractions(text)).casefold().strip()
+    s = (text.lower() if text.isascii() else unicodedata.normalize("NFKC", normalize_vulgar_fractions(text)).casefold()).strip()
     if not s:
         return ""
     s = s.replace("_", " ").replace("\u2044", "/")
-    s = re.sub(r"\b(?:chapter|chap|ch)\.?\s*0*(\d+)", r"ch\1", s)
-    s = re.sub(r"(?<![.\d])0+(\d+)", r"\1", s)
+    s = _CHAP_PREFIX_RE.sub(r"ch\1", s)
+    s = _LEADING_ZERO_RE.sub(r"\1", s)
     # Preserve decimal dots flanked on both sides by digits so 'Chapter 1.5' never collides with 'Chapter 15'
-    return re.sub(r"(?:[^\w./]+|(?<!\d)\.|(?<=\d)\.(?!\d))", "", s)
+    return _NON_CHAP_KEY_RE.sub("", s)
 
 
 def libstdcxx_hash_bytes_32(data: bytes, seed: int = _LIBSTDCXX_MURMUR2_SEED) -> int:
@@ -498,9 +506,9 @@ def is_prefix_append_compatible(
     for idx in range(active_chapter_index + 1):
         oc = old_chapters[idx]
         nc = new_chapters[idx]
-        if not _chapters_match(oc, nc):
-            return False
         if oc.start_page != nc.start_page or oc.end_page != nc.end_page:
+            return False
+        if not _chapters_match(oc, nc):
             return False
     return True
 
