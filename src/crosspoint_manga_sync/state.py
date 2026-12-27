@@ -290,7 +290,7 @@ class SyncState:
                         source_event=prev_p.source_event, ts_is_rtc=prev_p.ts_is_rtc,
                         rtc_updated_at=prev_p.rtc_updated_at, suwayomi_chapter_id=prev_p.suwayomi_chapter_id,
                     )
-                    # Formal 5G: carry forward any unapplied reset to the new append-only signature (never drop it!)
+                    # Carry forward any unapplied reset to the new append-only signature (SidecarResetSafety)
                     if (old_pend := self.pending_progress_resets.get(rel_path)) is not None:
                         self.pending_progress_resets[rel_path] = PendingProgressReset(
                             rel_path=rel_path, volume_signature=eff_snap.signature, target_page=old_pend.target_page,
@@ -630,7 +630,7 @@ class SyncState:
                 if prev is not None
                 else 0.0
             )
-            # H-SYS-04 + Sticky-RTC: reject any older RTC event against the sticky verified RTC timestamp
+            # Sticky-RTC: reject any older RTC event against the sticky verified RTC timestamp
             if ts_is_rtc and prev is not None and prev.ts_is_rtc and prev_rtc_ts > 0.0 and safe_ts < prev_rtc_ts:
                 if clean_event_id:
                     self._store.append_seen_event_id(clean_event_id, max_seen=MAX_SEEN_EVENT_IDS)
@@ -666,7 +666,7 @@ class SyncState:
             else:
                 return None, False
 
-            # Formal 5C (Sticky-RTC OfflineNeverRegressesOnline): unclocked ts=0 must never regress RTC progress,
+            # OfflineNeverRegressesOnline: unclocked ts=0 must never regress RTC progress,
             # including across unsynced live_vol rebuilds where no device reset occurred (`snap is None`).
             same_or_unsynced_live = prev is not None and (prev.volume_signature == sig or snap is None)
             if (

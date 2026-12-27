@@ -16,13 +16,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from komapress import inspect_xtc
-
 from crosspoint_manga_sync.config import Settings
 from crosspoint_manga_sync.encoder import (
     compute_volume_signature,
     encode_chapter_cached,
     inspect_volume_chapters,
+    inspect_xtc,
     natural_sort_key,
     write_volume,
 )
@@ -44,11 +43,11 @@ from crosspoint_manga_sync.suwayomi_client import (
 
 log = logging.getLogger("crosspoint-manga-sync")
 
-SUPPORTED_CHAPTER_EXTS = (".cbz", ".zip", ".epub", ".cbr", ".pdf")
+SUPPORTED_CHAPTER_EXTS = (".cbz", ".zip", ".epub")
 
 
 def _allocate_unique_slug(title: str, identity: str, used_slugs: set[str]) -> str:
-    """Return a FAT32-safe deterministic slug, hashing lossy/sanitized or colliding titles stably (H-SYS-09)."""
+    """Return a FAT32-safe deterministic slug, hashing lossy/sanitized or colliding titles stably."""
     base = safe_folder_name(title)
     clean_orig = re.sub(r"\s+", " ", title.strip())
     lossy = base != clean_orig or (base == "Untitled" and clean_orig != "Untitled")
@@ -413,7 +412,9 @@ def process_series_sync(
             log.info("Building %s (%d chapters: %s..%s)...", rel_path, len(chunk), ch_start, ch_end)
             chap_workers = max(1, min(settings.encode_workers, len(chunk)))
             page_workers = max(1, settings.encode_workers // chap_workers)
-            with ThreadPoolExecutor(max_workers=chap_workers) as pool:
+            pool = ThreadPoolExecutor(max_workers=chap_workers)
+            futs: list[tuple[str, str, Path, Any]] = []
+            try:
                 futs = [
                     (
                         label, short_lbl, path,
@@ -438,6 +439,12 @@ def process_series_sync(
                             source_page_count=_source_pages_from_meta(meta_c),
                         ))
                         cur_page += len(pages)
+            except BaseException:
+                for _, _, _, fut in futs:
+                    fut.cancel()
+                raise
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
             if not encoded_chaps:
                 continue
             vol_title = (
@@ -582,13 +589,56 @@ async def _drain_pending_suwayomi_writebacks(
 
 def _prune_removed_series_dirs(settings: Settings, active_slugs: set[str]) -> None:
     """Remove orphaned output/cache series folders when a clean full sync confirms they are gone."""
+    protected: set[Path] = set()
+    for p_cand in (
+        settings.config_dir,
+        settings.downloads_dir,
+        settings.manual_dir,
+        settings.output_dir,
+        settings.cache_dir,
+        settings.state_path.parent,
+    ):
+        with contextlib.suppress(OSError):
+            protected.add(p_cand.resolve())
+    ov_env = os.environ.get("KOMAPRESS_OV_CACHE_DIR", "").strip()
+    if ov_env:
+        with contextlib.suppress(OSError):
+            protected.add(Path(ov_env).resolve())
     for root in (settings.output_dir, settings.cache_dir):
         if not root.exists():
             continue
         for entry in root.iterdir():
-            if entry.is_dir() and not entry.name.startswith(".") and entry.name not in active_slugs:
-                with contextlib.suppress(OSError):
-                    shutil.rmtree(entry)
+            if not entry.is_dir() or entry.name.startswith(".") or entry.name in ("ov_cache", ".ov_cache"):
+                continue
+            if entry.name in active_slugs:
+                continue
+            try:
+                resolved = entry.resolve()
+                if any(p == resolved or resolved in p.parents for p in protected):
+                    continue
+            except OSError:
+                continue
+            with contextlib.suppress(OSError):
+                shutil.rmtree(entry)
+
+
+def _scan_manual_series_dirs(manual_dir: Path) -> tuple[bool, list[tuple[str, list[tuple[str, str, Path]]]]]:
+    """Synchronously discover manual manga series & chapters (called via `asyncio.to_thread`)."""
+    if not manual_dir.is_dir():
+        return False, []
+    found: list[tuple[str, list[tuple[str, str, Path]]]] = []
+    for sdir in sorted(manual_dir.iterdir(), key=lambda p: natural_sort_key(p.name)):
+        if not sdir.is_dir() or sdir.name.startswith("."):
+            continue
+        files = sorted(
+            [p for p in sdir.iterdir() if not p.name.startswith(".") and ((p.is_file() and p.suffix.lower() in SUPPORTED_CHAPTER_EXTS) or p.is_dir())],
+            key=lambda p: natural_sort_key(p.name),
+        )
+        if not files:
+            continue
+        chapters = [(p.stem if p.is_file() else p.name, str(i + 1), p) for i, p in enumerate(files)]
+        found.append((sdir.name, chapters))
+    return True, found
 
 
 async def _sync_one_pass(settings: Settings, state: SyncState) -> None:
@@ -606,15 +656,20 @@ async def _sync_one_pass(settings: Settings, state: SyncState) -> None:
             errors.append(suwayomi_err)
             log.warning("Suwayomi fetch failed: %s", exc)
 
+    server_has_downloaded = False
+    matched_any_suwayomi_dir = False
     for manga in mangas:
-        mdir = find_manga_download_dir(settings.downloads_dir, manga, claimed_dirs=claimed_dirs)
+        gql_chaps = (manga.get("chapters") or {}).get("nodes") or []
+        if any(bool(ch.get("isDownloaded")) for ch in gql_chaps):
+            server_has_downloaded = True
+        mdir = await asyncio.to_thread(find_manga_download_dir, settings.downloads_dir, manga, claimed_dirs=claimed_dirs)
         if not mdir:
             continue
         claimed_dirs.add(mdir)
-        gql_chaps = (manga.get("chapters") or {}).get("nodes") or []
-        matched, chap_meta = match_downloaded_chapters_with_meta(mdir, gql_chaps)
+        matched, chap_meta = await asyncio.to_thread(match_downloaded_chapters_with_meta, mdir, gql_chaps)
         if not matched:
             continue
+        matched_any_suwayomi_dir = True
         cats = [c.get("name", "").strip().lower() for c in ((manga.get("categories") or {}).get("nodes") or [])]
         in_auto = bool(settings.auto_category_name) and settings.auto_category_name in cats
         title = manga.get("title") or mdir.name
@@ -636,35 +691,45 @@ async def _sync_one_pass(settings: Settings, state: SyncState) -> None:
             if existing_s is not None and slug not in new_map:
                 new_map[slug] = existing_s
 
-    if settings.manual_dir.exists():
-        for sdir in sorted(settings.manual_dir.iterdir(), key=lambda p: natural_sort_key(p.name)):
-            if not sdir.is_dir() or sdir.name.startswith("."):
+    manual_err = ""
+    manual_ok, manual_entries = await asyncio.to_thread(_scan_manual_series_dirs, settings.manual_dir)
+    if manual_ok:
+        for sdir_name, chapters in manual_entries:
+            base_slug = safe_folder_name(sdir_name)
+            if base_slug in new_map and new_map[base_slug].title == sdir_name:
                 continue
-            files = sorted(
-                [p for p in sdir.iterdir() if not p.name.startswith(".") and ((p.is_file() and p.suffix.lower() in SUPPORTED_CHAPTER_EXTS) or p.is_dir())],
-                key=lambda p: natural_sort_key(p.name),
-            )
-            if not files:
-                continue
-            chapters = [(p.stem if p.is_file() else p.name, str(i + 1), p) for i, p in enumerate(files)]
-            base_slug = safe_folder_name(sdir.name)
-            if base_slug in new_map and new_map[base_slug].title == sdir.name:
-                continue
-            slug = _allocate_unique_slug(sdir.name, f"manual:{sdir.name}", used_slugs)
+            slug = _allocate_unique_slug(sdir_name, f"manual:{sdir_name}", used_slugs)
             try:
                 info = await asyncio.to_thread(
-                    process_series_sync, settings, state, sdir.name, "",
+                    process_series_sync, settings, state, sdir_name, "",
                     "COMPLETED" if len(chapters) <= settings.short_series_max else "ONGOING",
                     "manual", None, False, chapters, slug_override=slug,
                 )
                 if info:
                     new_map[info.slug] = info
             except Exception as exc:
-                log.exception("Failed to sync manual series %s", sdir.name)
-                errors.append(f"{sdir.name}: {exc}")
+                log.exception("Failed to sync manual series %s", sdir_name)
+                errors.append(f"{sdir_name}: {exc}")
                 existing_m = state.get_series(slug)
                 if existing_m is not None and slug not in new_map:
                     new_map[slug] = existing_m
+    elif any(s.source_kind == "manual" for s in state.list_series()):
+        manual_err = f"Manual manga directory inaccessible or unmounted: {settings.manual_dir}"
+        errors.append(manual_err)
+        log.warning("%s — preserving existing manual series and skipping pruning", manual_err)
+        for existing in state.list_series():
+            if existing.source_kind == "manual" and existing.slug not in new_map:
+                new_map[existing.slug] = existing
+
+    if settings.suwayomi_url and not suwayomi_err:
+        has_existing_suwayomi = any(s.source_kind == "suwayomi" for s in state.list_series())
+        downloads_ok = True if not has_existing_suwayomi else await asyncio.to_thread(settings.downloads_dir.is_dir)
+        if (server_has_downloaded and not matched_any_suwayomi_dir) or (
+            has_existing_suwayomi and not downloads_ok
+        ):
+            suwayomi_err = f"Suwayomi downloads directory inaccessible or unmounted: {settings.downloads_dir}"
+            errors.append(suwayomi_err)
+            log.warning("%s — skipping destructive pruning and writeback GC", suwayomi_err)
 
     if suwayomi_err:
         for existing in state.list_series():
@@ -672,7 +737,7 @@ async def _sync_one_pass(settings: Settings, state: SyncState) -> None:
                 new_map[existing.slug] = existing
 
     state.replace_series_map(new_map)
-    clean_sync = not errors and not suwayomi_err
+    clean_sync = not errors and not suwayomi_err and not manual_err
     if clean_sync:
         active_slugs = set(new_map)
         await asyncio.to_thread(_prune_removed_series_dirs, settings, active_slugs)

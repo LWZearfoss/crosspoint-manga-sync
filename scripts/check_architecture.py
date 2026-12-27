@@ -25,11 +25,12 @@ SRC_DIR = ROOT / "src" / PKG
 # Strict acyclic layered architectural DAG (lower layers may NEVER import from equal or higher layers)
 ALLOWED_IMPORTS: dict[str, set[str]] = {
     "__init__": set(),
-    "config": set(),
+    "komapress_native": set(),
+    "config": {"komapress_native"},
     "progress": set(),
     "storage": set(),
     "auth": {"config"},
-    "encoder": {"config", "progress"},
+    "encoder": {"config", "komapress_native", "progress"},
     "plugin": {"config", "progress"},
     "suwayomi_client": {"config", "progress"},
     "state": {"progress", "storage"},
@@ -37,7 +38,7 @@ ALLOWED_IMPORTS: dict[str, set[str]] = {
     "suwayomi": {"config", "encoder", "progress", "state", "suwayomi_client"},
     "device_api": {"config", "progress", "state", "suwayomi", "transfers"},
     "web_ui": {"auth", "config", "device_api", "plugin", "state", "suwayomi"},
-    "app": {"config", "device_api", "state", "suwayomi", "transfers", "web_ui"},
+    "app": {"config", "device_api", "komapress_native", "state", "suwayomi", "transfers", "web_ui"},
 }
 
 MAX_NESTING_DEPTH = 8
@@ -212,6 +213,25 @@ def main() -> int:
         ex_evs = ex_obj.get("events", {})
         if "reader.exit" not in ex_evs or (isinstance(ex_evs.get("reader.exit"), dict) and ex_evs["reader.exit"].get("connect") is True):
             errors.append("device.json.example must include deferrable `reader.exit` without `connect: true`")
+
+    # 3c. Workspace rules harness gate (`AGENTS.md` auto-load budget < 24 KB + mandatory rules)
+    agents_path = ROOT / "AGENTS.md"
+    if not agents_path.is_file():
+        errors.append("Missing workspace rules file `AGENTS.md`")
+    else:
+        agents_raw = agents_path.read_text(encoding="utf-8")
+        agents_bytes = len(agents_raw.encode("utf-8"))
+        if agents_bytes >= 24576:
+            errors.append(f"`AGENTS.md` exceeds 24 KB harness auto-load budget ({agents_bytes} bytes)")
+        for req_phrase in (
+            "Mandatory Per-Issue Regression Test Rule",
+            "Parallel 3-Way Adversarial Review Loop",
+            "Code Architecture & Anti-Entropy Review Loop",
+            "Benchmark Rigor & Performance Hill-Climbing Loop",
+            "Cold-Context Final Judge",
+        ):
+            if req_phrase not in agents_raw:
+                errors.append(f"`AGENTS.md` missing required permanent engineering rule: {req_phrase!r}")
 
     # 4. Privacy & private-network hygiene across tracked text files (generic regexes, zero leaked literals)
     banned_patterns = [

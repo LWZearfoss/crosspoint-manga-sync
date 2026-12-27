@@ -152,8 +152,8 @@ def test_transactional_multivolume_bundle_rollback_and_atomic_commit(tmp_path: P
         assert r_v2_part.status_code == 206
         assert state.synced_volumes == {}, "Vol 01 was falsely marked synced before bundle completed!"
 
-        # Even if a buggy client jumped to the sentinel without finishing Vol 02.xtc, commit MUST NOT fire!
-        assert client.get(f"{path_prefix}{files[3]}").status_code == 200
+        # Even if a buggy client jumped to the sentinel without finishing Vol 02.xtc, fail closed with 410 Gone!
+        assert client.get(f"{path_prefix}{files[3]}").status_code == 410
         assert state.synced_volumes == {}
 
         # /updates MUST STILL offer BOTH volumes after rollback!
@@ -175,9 +175,9 @@ def test_transactional_multivolume_bundle_rollback_and_atomic_commit(tmp_path: P
         assert set(state.synced_volumes.keys()) == {"BundleManga/Vol 01.xtc", "BundleManga/Vol 02.xtc"}
         assert client.get(f"/s/{tok}/updates").json()["items"] == []
 
-        # 3) Unknown/expired bundle_id after server restart still serves files cleanly (graceful fallback)
+        # 3) Unknown/expired bundle_id after server restart fails closed with HTTP 410 Gone
         r_exp = client.get(f"/s/{tok}/bundle/expired-bundle-id/files/BundleManga/Vol 01.xtc")
-        assert r_exp.status_code == 200 and r_exp.content[:4] == b"XTC\x00"
+        assert r_exp.status_code == 410
 
 
 def test_multivolume_reset_priority_puts_reset_volume_first_in_bundle(tmp_path: Path) -> None:
@@ -376,3 +376,49 @@ def test_head_etag_toctou_range_edge_cases_unicode_disp_and_413_stream(tmp_path:
             headers={"Content-Type": "application/json"},
         )
         assert r_big.status_code == 413
+
+
+def test_expired_or_unknown_bundle_returns_410_gone(tmp_path: Path) -> None:
+    """Expired, evicted, or already-committed bundle URLs must fail closed with HTTP 410 Gone."""
+    cfg = _make_cfg(tmp_path, chapters_per_volume=1, short_series_max=1)
+    app = create_app(cfg, enable_background_sync=False)
+    state: SyncState = app.state.sync_state
+    tok: str = app.state.api_secret
+
+    ch1 = _make_cbz(tmp_path / "src/ch1.cbz", 2)
+    ch2 = _make_cbz(tmp_path / "src/ch2.cbz", 2)
+    series = process_series_sync(
+        cfg, state, "ExpiredTest", "Auth", "ONGOING", "manual", None, False,
+        [("Ch 1", "1", ch1), ("Ch 2", "2", ch2)],
+    )
+    assert series is not None and len(series.volumes) == 2
+    state.set_series(series)
+    vol = series.volumes[0]
+
+    with TestClient(app) as client:
+        # Unknown/evicted bundle ID -> HTTP 410 Gone (never silently falls through to 200 OK!)
+        r_xtc = client.get(f"/s/{tok}/bundle/expired000000/files/{vol.rel_path}")
+        assert r_xtc.status_code == 410
+        r_meta = client.get(f"/s/{tok}/bundle/expired000000/files/{vol.rel_path}.meta.json")
+        assert r_meta.status_code == 410
+        assert vol.rel_path not in state.synced_volumes
+
+        # Real bundle commits once, then replay on the same bundle ID returns HTTP 410 Gone
+        detail = client.get(f"/s/{tok}/series/ExpiredTest").json()["items"]
+        dl_all = next(it for it in detail if it["title"].startswith("Download All"))
+        prefix = dl_all["base"].removeprefix("https://sync.example.com")
+        for fname in dl_all["files"]:
+            assert client.get(f"{prefix}{fname}").status_code == 200
+        assert set(state.synced_volumes.keys()) == {"ExpiredTest/Vol 01.xtc", "ExpiredTest/Vol 02.xtc"}
+        assert client.get(f"{prefix}{dl_all['files'][0]}").status_code == 410
+
+        # Concurrent disk rebuild mid-bundle (size/mtime change -> sent_sig is None) MUST fail closed with 410 Gone!
+        state.set_tracked("ExpiredTest", False)
+        state.synced_volumes.clear()
+        detail2 = client.get(f"/s/{tok}/series/ExpiredTest").json()["items"]
+        dl_all2 = next(it for it in detail2 if it["title"].startswith("Download All"))
+        prefix2 = dl_all2["base"].removeprefix("https://sync.example.com")
+        vol.disk_path.write_bytes(vol.disk_path.read_bytes() + b"\x00\x00")
+        assert client.get(f"{prefix2}{dl_all2['files'][0]}").status_code == 410
+        assert client.get(f"{prefix2}{dl_all2['files'][-1]}").status_code == 410
+        assert state.synced_volumes == {}

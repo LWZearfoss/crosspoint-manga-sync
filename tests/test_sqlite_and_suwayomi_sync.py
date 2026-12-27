@@ -122,7 +122,7 @@ def test_sqlite_wal_pragma_normalized_tables_and_corrupt_db_quarantine(tmp_path:
 
 
 def test_legacy_state_json_one_shot_auto_migration_to_sqlite_wal(tmp_path: Path) -> None:
-    """Existing v2.3.0 state.json automatically migrates into SQLite WAL without losing progress."""
+    """Legacy state.json automatically migrates into SQLite WAL without losing progress."""
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     legacy_json = cfg_dir / "state.json"
@@ -363,8 +363,8 @@ def test_suwayomi_two_way_pull_preseed_and_push_writeback(tmp_path: Path, monkey
     _SUWAYOMI_TOKENS.clear()
 
 
-def test_v24_encoder_env_vars_and_skip_cover_signature(tmp_path: Path) -> None:
-    """All komapress v2.4.0 env vars parse into EncoderConfig and progress_bar_skip_cover affects signature."""
+def test_encoder_env_vars_and_skip_cover_signature(tmp_path: Path) -> None:
+    """All komapress env vars parse into EncoderConfig and progress_bar_skip_cover affects signature."""
     s = Settings.from_env(
         {
             "SUWAYOMI_WRITEBACK": "true",
@@ -378,7 +378,6 @@ def test_v24_encoder_env_vars_and_skip_cover_signature(tmp_path: Path) -> None:
             "XTC_KEEP_COVER_UPRIGHT": "true",
             "XTC_SPREAD_MODE": "auto_rotate",
             "XTC_XTH_LEVELS": "0,70,180,255",
-            "XTC_DETECTOR": "custom_plugin",
         }
     )
     assert s.suwayomi_writeback is True
@@ -393,7 +392,6 @@ def test_v24_encoder_env_vars_and_skip_cover_signature(tmp_path: Path) -> None:
     assert enc.keep_cover_upright is True
     assert enc.spread_mode == "auto_rotate"
     assert enc.xth_levels == (0.0, 70.0, 180.0, 255.0)
-    assert enc.detector == "custom_plugin"
 
     ch1 = _make_cbz(tmp_path / "c1.cbz", 1)
     sig_skip = compute_volume_signature([("Chapter 1", "1", ch1)], enc.with_overrides(progress_bar=True, progress_bar_skip_cover=True))

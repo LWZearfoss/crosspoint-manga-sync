@@ -1,6 +1,9 @@
-"""First-principles domain-modeling regression suite for crosspoint-manga-sync v3.0.0.
+"""First-principles domain-modeling regression suite for crosspoint-manga-sync v4.0.0.
 
-Covers D-09..D-13, D-20..D-22, D-24, and D-30..D-32 with synthetic fixtures only.
+Covers Suwayomi two-way progress, GraphQL JWT recovery, concurrent rebuild TOCTOU,
+bundle TTL fail-closed semantics, chapter ordering, slug collision handling,
+subsecond signature hashing, SQLite corruption isolation, RTC glitch protection,
+and partial progress-ack handling using synthetic fixtures only.
 """
 
 from __future__ import annotations
@@ -15,12 +18,11 @@ from pathlib import Path
 
 import httpx
 from fastapi.testclient import TestClient
-from komapress import inspect_xtc
 from PIL import Image, ImageDraw
 
 from crosspoint_manga_sync.app import create_app
 from crosspoint_manga_sync.config import Settings
-from crosspoint_manga_sync.encoder import compute_volume_signature
+from crosspoint_manga_sync.encoder import compute_volume_signature, inspect_xtc
 from crosspoint_manga_sync.progress import (
     ChapterSpan,
     PendingProgressReset,
@@ -79,13 +81,13 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
 
 
 # ---------------------------------------------------------------------------
-# D-09 & D-24 & D-31: Suwayomi Two-Way Progress Units, Never Downgrade isRead,
+# Suwayomi Two-Way Progress Units, Never Downgrade isRead,
 # Prior Volumes, Durable Retry Queue, Empty/Null Errors, JWT Rotation
 # ---------------------------------------------------------------------------
 
 
-def test_d09_suwayomi_screen_vs_source_page_units_and_never_downgrade_is_read(tmp_path: Path, monkeypatch):
-    """D-09: XTC screens map proportionally to source pages, rewind never sends isRead:false, prior volumes marked read."""
+def test_suwayomi_screen_vs_source_page_units_and_never_downgrade_is_read(tmp_path: Path, monkeypatch):
+    """XTC screens map proportionally to source pages, rewind never sends isRead:false, prior volumes marked read."""
     ch1 = ChapterSpan(name="Ch 1", label="1", start_page=0, end_page=39, suwayomi_chapter_id=101, source_page_count=20)
     ch2 = ChapterSpan(name="Ch 2", label="2", start_page=40, end_page=79, suwayomi_chapter_id=102, source_page_count=20)
     assert xtc_screen_to_source_page(ch2, 20) == 10
@@ -116,8 +118,8 @@ def test_d09_suwayomi_screen_vs_source_page_units_and_never_downgrade_is_read(tm
     assert "isRead" not in update_ch_call[0] and update_ch_call[0]["lastPageRead"] == 10
 
 
-def test_d09_fully_read_pull_seeding_and_durable_writeback_retry_queue(tmp_path: Path, monkeypatch):
-    """D-09: Pull-seeding on a fully-read series seeds end_page; failed writeback queues in SQLite and drains later."""
+def test_fully_read_pull_seeding_and_durable_writeback_retry_queue(tmp_path: Path, monkeypatch):
+    """Pull-seeding on a fully-read series seeds end_page; failed writeback queues in SQLite and drains later."""
     cfg = _make_settings(tmp_path, suwayomi_url="http://suwayomi.local:4567", suwayomi_pull_progress=True, suwayomi_writeback=True)
     state = SyncState(cfg.config_dir / "state.db")
     ch1 = ChapterSpan(name="Ch 1", label="1", start_page=0, end_page=19, suwayomi_chapter_id=501, source_page_count=10)
@@ -141,8 +143,8 @@ def test_d09_fully_read_pull_seeding_and_durable_writeback_retry_queue(tmp_path:
     assert len(reloaded.list_pending_suwayomi_writebacks()) == 1
 
 
-def test_d24_and_d31_graphql_empty_errors_and_jwt_refresh_relogin(tmp_path: Path, monkeypatch):
-    """D-24 & D-31: Accept 'errors': [] / null; recover from 401 -> refreshToken -> 401 -> login -> 200."""
+def test_graphql_empty_errors_and_jwt_refresh_relogin(tmp_path: Path, monkeypatch):
+    """Accept 'errors': [] / null; recover from 401 -> refreshToken -> 401 -> login -> 200."""
     _SUWAYOMI_TOKENS.clear()
     cfg = _make_settings(tmp_path, suwayomi_url="http://suwayomi.local:4567", suwayomi_user="u", suwayomi_pass="p")
 
@@ -184,12 +186,12 @@ def test_d24_and_d31_graphql_empty_errors_and_jwt_refresh_relogin(tmp_path: Path
 
 
 # ---------------------------------------------------------------------------
-# D-10 & D-20: Concurrent Rebuild TOCTOU (size+mtime+inode) & BundleTracker
+# Concurrent Rebuild TOCTOU (size+mtime+inode) & BundleTracker
 # ---------------------------------------------------------------------------
 
 
-def test_d10_concurrent_same_size_rebuild_does_not_mark_new_sig_synced(tmp_path: Path):
-    """D-10: Same-size rebuilt .xtc with different mtime/inode must NOT mark new signature synced."""
+def test_concurrent_same_size_rebuild_does_not_mark_new_sig_synced(tmp_path: Path):
+    """Same-size rebuilt .xtc with different mtime/inode must NOT mark new signature synced."""
     cfg = _make_settings(tmp_path)
     app = create_app(cfg, enable_background_sync=False)
     tok = app.state.api_secret
@@ -218,8 +220,8 @@ def test_d10_concurrent_same_size_rebuild_does_not_mark_new_sig_synced(tmp_path:
         assert not app.state.sync_state.is_volume_synced("Race/Vol 01.xtc", "sig_NEW")
 
 
-def test_d20_bundle_tracker_refreshes_ttl_and_never_degrades_expired_bundle(tmp_path: Path):
-    """D-20: Active staging refreshes bundle TTL; expired bundle does NOT silently degrade to mark_downloaded."""
+def test_bundle_tracker_refreshes_ttl_and_never_degrades_expired_bundle(tmp_path: Path):
+    """Active staging refreshes bundle TTL; expired bundle does NOT silently degrade to mark_downloaded."""
     bt = BundleTracker(ttl_seconds=60.0)
     v1 = VolumeInfo(1, "Vol 01.xtc", "S/Vol 01.xtc", tmp_path / "1.xtc", "1", "1", 1, 10, 100, "s1", 1.0)
     v2 = VolumeInfo(2, "Vol 02.xtc", "S/Vol 02.xtc", tmp_path / "2.xtc", "2", "2", 1, 10, 100, "s2", 1.0)
@@ -232,12 +234,12 @@ def test_d20_bundle_tracker_refreshes_ttl_and_never_degrades_expired_bundle(tmp_
 
 
 # ---------------------------------------------------------------------------
-# D-11, D-12, D-13, D-21, D-22, D-30, D-31, D-32
+# Chapter Ordering, Slugs, Signatures, SQLite Isolation, RTC & Progress Acks
 # ---------------------------------------------------------------------------
 
 
-def test_d11_and_d31_unnumbered_extras_decimals_scanlators_and_empty_chapter_ids(tmp_path: Path):
-    """D-11 & D-31: Unnumbered extras sort after Ch 1, decimal chapters order numerically, dual scanlators keep distinct IDs,
+def test_unnumbered_extras_decimals_scanlators_and_empty_chapter_ids(tmp_path: Path):
+    """Unnumbered extras sort after Ch 1, decimal chapters order numerically, dual scanlators keep distinct IDs,
     and _attach_suwayomi_ids survives an empty/skipped chapter."""
     mdir = tmp_path / "manga"
     mdir.mkdir()
@@ -274,8 +276,8 @@ def test_d11_and_d31_unnumbered_extras_decimals_scanlators_and_empty_chapter_ids
     assert find_manga_download_dir(droot, {"title": "SameTitle", "source": {"name": "SrcB"}}, claimed_dirs=claimed) is None
 
 
-def test_d12_slug_collision_disambiguation(tmp_path: Path):
-    """D-12: Two series with identical 64-char prefixes get distinct slugs and never overwrite each other's volumes."""
+def test_slug_collision_disambiguation(tmp_path: Path):
+    """Two series with identical 64-char prefixes get distinct slugs and never overwrite each other's volumes."""
     cfg = _make_settings(tmp_path)
     prefix = "A" * 64
     _write_cbz(cfg.manual_dir / f"{prefix} Part One" / "Ch 1.cbz")
@@ -288,8 +290,8 @@ def test_d12_slug_collision_disambiguation(tmp_path: Path):
     assert all(s.volumes[0].disk_path.is_file() for s in series)
 
 
-def test_d13_volume_signature_detects_nested_dir_and_subsecond_mtime(tmp_path: Path):
-    """D-13: compute_volume_signature hashes nested subdirectories and st_mtime_ns."""
+def test_volume_signature_detects_nested_dir_and_subsecond_mtime(tmp_path: Path):
+    """compute_volume_signature hashes nested subdirectories and st_mtime_ns."""
     ch_dir = tmp_path / "ch_dir"
     nested = ch_dir / "nested"
     nested.mkdir(parents=True)
@@ -303,8 +305,8 @@ def test_d13_volume_signature_detects_nested_dir_and_subsecond_mtime(tmp_path: P
     assert sig1 != sig2
 
 
-def test_d21_sqlite_page_size_4096_and_corrupt_snapshot_row_isolation(tmp_path: Path):
-    """D-21: New SQLite DB uses page_size=4096; one corrupt snapshot_json row does NOT wipe the DB."""
+def test_sqlite_page_size_4096_and_corrupt_snapshot_row_isolation(tmp_path: Path):
+    """New SQLite DB uses page_size=4096; one corrupt snapshot_json row does NOT wipe the DB."""
     db_path = tmp_path / "state.db"
     st = SyncState(db_path)
     st.set_tracked("SeriesA", True)
@@ -319,8 +321,8 @@ def test_d21_sqlite_page_size_4096_and_corrupt_snapshot_row_isolation(tmp_path: 
     assert reloaded.synced_volumes.get("SeriesA/Vol 01.xtc") == "sig1"
 
 
-def test_d22_and_d30_rtc_glitches_fractional_percent_and_vol2_cover_upright(tmp_path: Path):
-    """D-22 & D-30: ms/future RTC glitches don't brick progress, fractional percent stays accurate, Vol 02 cover stays upright."""
+def test_rtc_glitches_fractional_percent_and_vol2_cover_upright(tmp_path: Path):
+    """ms/future RTC glitches don't brick progress, fractional percent stays accurate, Vol 02 cover stays upright."""
     # 1) Fractional percent precision
     assert abs(page_index_from_percent(10.9, 1000) - 108) <= 1
     assert page_index_from_percent(10.0, 1000) == 99  # exact CrossPoint integer floor preserved
@@ -336,7 +338,7 @@ def test_d22_and_d30_rtc_glitches_fractional_percent_and_vol2_cover_upright(tmp_
     assert rec_ms is not None and not dup1 and rec_ms.updated_at < 2e9
     rec_fut, dup2 = st.record_device_progress("/Manga/S/Vol 01.xtc", event_ts=4102444800.0, page_index=20)
     assert rec_fut is not None and not dup2 and rec_fut.updated_at <= time.time() + 5.0
-    # Older timestamp from second device (Device A) is rejected as stale (D-30)
+    # Older timestamp from second device (Device A) is rejected as stale
     rec_old, dup3 = st.record_device_progress("/Manga/S/Vol 01.xtc", event_ts=1700000000.0, page_index=5)
     assert dup3 is True and rec_old is not None and rec_old.page_in_volume == 20
     # Live normal event advances cleanly
@@ -359,8 +361,8 @@ def test_d22_and_d30_rtc_glitches_fractional_percent_and_vol2_cover_upright(tmp_
     assert inspect_xtc(ser.volumes[1].disk_path).page_count == 3
 
 
-def test_d32_progress_ack_partial_signature_mismatch_preserves_remaining(tmp_path: Path):
-    """D-32: /progress-ack clears only matching signatures and preserves stale/unacked resets."""
+def test_progress_ack_partial_signature_mismatch_preserves_remaining(tmp_path: Path):
+    """/progress-ack clears only matching signatures and preserves stale/unacked resets."""
     cfg = _make_settings(tmp_path)
     app = create_app(cfg, enable_background_sync=False)
     tok = app.state.api_secret

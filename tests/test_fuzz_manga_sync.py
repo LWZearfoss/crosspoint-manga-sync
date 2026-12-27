@@ -1,4 +1,4 @@
-"""Adversarial edge-case, security, GCC MurmurHash2, and deterministic fuzz tests for crosspoint-manga-sync v2.0.0.
+"""Adversarial edge-case, security, GCC MurmurHash2, and deterministic fuzz tests for crosspoint-manga-sync v4.0.0.
 
 Tests are organized into:
 1. Verification, security, resilience, and deterministic fuzz suites.

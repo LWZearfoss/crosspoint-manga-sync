@@ -186,15 +186,8 @@ class SQLiteStateStore:
                 payload["seen_event_ids"] = [str(x) for x in raw["seen_event_ids"] if isinstance(x, str)]
             if raw.get("last_receipt_ts") is not None:
                 payload["last_receipt_ts"] = max(0.0, _finite_float(raw.get("last_receipt_ts"), 0.0))
-            self.save_payload(payload, migrated_from_json=True)
-            with contextlib.suppress(OSError):
-                backup = self.legacy_json_path.with_suffix(".json.migrated")
-                if not backup.exists():
-                    os.replace(self.legacy_json_path, backup)
-            log.info("Migrated legacy %s into SQLite WAL store %s", self.legacy_json_path, self.db_path)
-            return self._read_db_payload()
-        except Exception as exc:
-            log.warning("Could not migrate %s (%s); quarantining and resetting state", self.legacy_json_path, exc)
+        except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
+            log.warning("Could not parse legacy %s (%s); quarantining and resetting state", self.legacy_json_path, exc)
             _quarantine_file(self.legacy_json_path)
             with contextlib.closing(self._connect()) as conn:
                 conn.execute("BEGIN IMMEDIATE;")
@@ -206,6 +199,16 @@ class SQLiteStateStore:
                         conn.execute("ROLLBACK;")
                     raise
             return None
+
+        # Persist outside the JSON-quarantine handler so transient SQLite lock/IO errors never
+        # misclassify a valid `state.json` as corrupt or mark an empty DB as initialized!
+        self.save_payload(payload, migrated_from_json=True)
+        with contextlib.suppress(OSError):
+            backup = self.legacy_json_path.with_suffix(".json.migrated")
+            if not backup.exists():
+                os.replace(self.legacy_json_path, backup)
+        log.info("Migrated legacy %s into SQLite WAL store %s", self.legacy_json_path, self.db_path)
+        return self._read_db_payload()
 
     def _read_db_payload(self) -> dict[str, Any]:
         payload = _empty_payload()

@@ -4,7 +4,7 @@
  * machine in `crosspoint-manga-sync` (`state.py`, `transfers.py`,
  * `suwayomi.py`, `progress.py`, `app.py`).
  *
- * Upgraded v3.0.0 specification closing all 5 Round 2 modeling gaps:
+ * Modeled protocol invariants and state transitions:
  *   1. Splits `seriesAlive` from durable SQLite `snapPresent` (`synced_volume_snapshots`),
  *      verifying `DeletedSeriesWritebackGC` even when a deleted series still has a cached snapshot.
  *   2. Models `catalogLoaded` + `ServerRestartColdStart` + `SyncPassFailed` + `SyncPassRecover`,
@@ -144,8 +144,8 @@ RebuildVol1To3 ==
                  srvProgTs, srvProgIsRtc, lastOnlinePos, lastOnlineTs,
                  highWaterPos, suwUp, suwReadPos, suwHighWater, wbQueue, wbInFlight>>
 
-\* Clean full sync discovers series was deleted in Suwayomi (even while `snapPresent = TRUE`!).
-\* Fixed (F2-2 & F3-5): checks `allow_gc /\ ~seriesAlive` BEFORE `snapPresent`, clearing
+\* Clean full sync discovers series was deleted in Suwayomi (even while `snapPresent = TRUE`!):
+\* checks `allow_gc /\ ~seriesAlive` BEFORE `snapPresent`, clearing
 \* both orphaned `wbQueue` AND orphaned `snapPresent` cleanly!
 DeleteSeriesCleanSync ==
   /\ seriesAlive /\ catalogLoaded /\ suwUp
@@ -160,7 +160,7 @@ DeleteSeriesCleanSync ==
                  srvProgIsRtc, lastOnlinePos, lastOnlineTs, highWaterPos,
                  suwUp, suwReadPos, suwHighWater, wbInFlight>>
 
-\* Gap 2: Server restarts cold (`catalogLoaded' = FALSE`, volatile transfers/bundle/in-flight RPC lost),
+\* Cold-start restart (`catalogLoaded' = FALSE`, volatile transfers/bundle/in-flight RPC lost),
 \* while durable SQLite state (`syncedSig`, `snapPresent`, `pendingReset`, `wbQueue`, `srvProg*`) survives!
 ServerRestartColdStart ==
   /\ catalogLoaded
@@ -178,12 +178,12 @@ ServerRestartColdStart ==
                  srvProgIsRtc, lastOnlinePos, lastOnlineTs, highWaterPos,
                  suwUp, suwReadPos, suwHighWater, wbQueue>>
 
-\* Gap 2: Cold-start sync pass while Suwayomi is unreachable MUST leave durable `wbQueue` intact!
+\* Cold-start sync pass while Suwayomi is unreachable MUST leave durable `wbQueue` intact!
 SyncPassFailed ==
   /\ ~catalogLoaded /\ ~suwUp
   /\ UNCHANGED vars
 
-\* Gap 2: First clean sync pass after cold start reloads catalog (`catalogLoaded' = TRUE`)
+\* First clean sync pass after cold start reloads catalog (`catalogLoaded' = TRUE`)
 \* and only GCs `wbQueue` if `~seriesAlive`!
 SyncPassRecover ==
   /\ ~catalogLoaded /\ suwUp
@@ -266,7 +266,7 @@ StartBundle ==
                  srvProgIsRtc, lastOnlinePos, lastOnlineTs, highWaterPos,
                  suwUp, suwReadPos, suwHighWater, wbQueue, wbInFlight>>
 
-\* Gap 4: Bundle token expires (TTL / LRU eviction) mid-download!
+\* Bundle token expires (TTL / LRU eviction) mid-download:
 \* Server MUST fail closed (`410 Gone`), NEVER silently fall back to non-atomic direct commit!
 BundleExpireOrRestart ==
   /\ xferMode = "bundle"
@@ -359,7 +359,7 @@ DeliverPendingReset ==
                  srvProgIsRtc, lastOnlinePos, lastOnlineTs, highWaterPos,
                  suwUp, suwReadPos, suwHighWater, wbQueue, wbInFlight>>
 
-\* Gap 5: Delayed pre-download RTC event (`evTs < pendingResetTs`) arriving while
+\* Delayed pre-download RTC event (`evTs < pendingResetTs`) arriving while
 \* `pendingReset` is armed MUST be rejected without clobbering `pendingReset`!
 DelayedPreDownloadEvent(p, evTs) ==
   /\ snapPresent
@@ -373,7 +373,7 @@ DelayedPreDownloadEvent(p, evTs) ==
    D. Two-Way Progress Reporting & Transactional Outbox Suwayomi Writeback
    ========================================================================= *)
 
-\* Gap 3 (Transactional Outbox): `ReceiveOnlineProgress` ALWAYS enqueues `wbQueue`
+\* Transactional Outbox: `ReceiveOnlineProgress` ALWAYS enqueues `wbQueue`
 \* atomically in the SAME SQLite WAL transaction as `srvProgPos` (works even during
 \* cold start when `~catalogLoaded /\ snapPresent`!), so server crash before async RPC
 \* NEVER loses a writeback!

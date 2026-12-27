@@ -21,7 +21,7 @@ jobs:
         run: ruff check src tests benchmarks scripts
       - name: Static type check with mypy
         run: mypy src
-      - name: Run AST architecture, 4-layer DAG & hygiene gate
+      - name: Run AST architecture, 5-layer DAG & hygiene gate
         run: python scripts/check_architecture.py
 
   packaging:
@@ -32,22 +32,39 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Build sdist and wheel
+      - name: Build & install pure C11 libkomapress.so (komapress@v4.0.0)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc make libjpeg-dev libpng-dev libwebp-dev zlib1g-dev
+          git clone --depth 1 --branch v4.0.0 https://github.com/LWZearfoss/komapress.git /tmp/komapress
+          make -C /tmp/komapress build
+          sudo make -C /tmp/komapress install
+          sudo ldconfig
+      - name: Build sdist and wheel & verify clean install against native libkomapress.so
         run: |
           python -m pip install --upgrade pip build setuptools wheel
           python -m build
-          tar -tzf dist/crosspoint_manga_sync-*.tar.gz | grep -q "src/crosspoint_manga_sync/progress.py"
+          tar -tzf dist/crosspoint_manga_sync-*.tar.gz | grep -q "src/crosspoint_manga_sync/komapress_native.py"
           python -m zipfile -l dist/crosspoint_manga_sync-*.whl | grep -q "crosspoint_manga_sync/app.py"
-      - name: Verify clean install from sdist against komapress@v3.0.0
-        run: |
-          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
           python -m pip install dist/crosspoint_manga_sync-*.tar.gz
-          python -c "import komapress, crosspoint_manga_sync; assert komapress.is_native_available(); print(crosspoint_manga_sync.__version__)"
-      - name: Verify docker-entrypoint.sh syntax
-        run: sh -n docker-entrypoint.sh
+          python -c "import crosspoint_manga_sync; from crosspoint_manga_sync.komapress_native import is_native_available; assert is_native_available(); print(crosspoint_manga_sync.__version__)"
+      - name: Verify docker-entrypoint.sh & Dockerfile inline Python syntax
+        run: |
+          sh -n docker-entrypoint.sh
+          python3 - <<'PY'
+          import ast, re
+          from pathlib import Path
+          df = Path("Dockerfile").read_text()
+          joined = re.sub(r"\\\n[ \t]*", " ", df)
+          py_snips = re.findall(r'python3\s+-c\s+"([^"]+)"', joined)
+          assert py_snips, "Expected python3 -c checks in Dockerfile"
+          for s in py_snips:
+              ast.parse(s)
+          print(f"[PASS] Parsed {len(py_snips)} Dockerfile python3 -c blocks cleanly")
+          PY
 
   python-tests:
-    name: Python ${{ matrix.python-version }} (Tests & Protocol Fuzzing)
+    name: Python ${{ matrix.python-version }} (Native C11 libkomapress.so & Protocol Fuzzing)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -58,15 +75,20 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install komapress@v3.0.0 and crosspoint-manga-sync
+      - name: Build & install native C11 libkomapress.so (komapress@v4.0.0)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc make libjpeg-dev libpng-dev libwebp-dev zlib1g-dev
+          git clone --depth 1 --branch v4.0.0 https://github.com/LWZearfoss/komapress.git /tmp/komapress
+          make -C /tmp/komapress build
+          sudo make -C /tmp/komapress install
+          sudo ldconfig
+      - name: Install crosspoint-manga-sync & run pytest
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
           python -m pip install ".[dev]"
-      - name: Run pytest suite
-        run: pytest -v
-      - name: Lint with ruff
-        run: ruff check src tests benchmarks scripts
+          pytest -v
+          ruff check src tests benchmarks scripts
 
   plugin-js-contract:
     name: CrossPoint Plugin Contract & Node JS Syntax
@@ -108,13 +130,17 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Install komapress@v3.0.0 and crosspoint-manga-sync
+      - name: Build native C11 libkomapress.so & run deterministic benchmarks
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc make libjpeg-dev libpng-dev libwebp-dev zlib1g-dev
+          git clone --depth 1 --branch v4.0.0 https://github.com/LWZearfoss/komapress.git /tmp/komapress
+          make -C /tmp/komapress build
+          sudo make -C /tmp/komapress install
+          sudo ldconfig
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
-          python -m pip install .
-      - name: Run deterministic performance, complexity-scaling & peak-memory gate
-        run: python benchmarks/bench_ci.py --check
+          python -m pip install ".[dev]"
+          python benchmarks/bench_ci.py --check
 
   playwright-e2e:
     name: Dashboard Playwright Chromium E2E
@@ -127,12 +153,64 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install komapress@v3.0.0, crosspoint-manga-sync & Playwright Chromium
+      - name: Build native C11 libkomapress.so, install app & run Chromium Playwright E2E
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc make libjpeg-dev libpng-dev libwebp-dev zlib1g-dev
+          git clone --depth 1 --branch v4.0.0 https://github.com/LWZearfoss/komapress.git /tmp/komapress
+          make -C /tmp/komapress build
+          sudo make -C /tmp/komapress install
+          sudo ldconfig
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "git+https://github.com/LWZearfoss/komapress.git@v3.0.0"
-          python -m pip install .
+          python -m pip install ".[dev]"
           npm install --no-save playwright
           npx playwright install chromium
-      - name: Run live Dashboard Chromium E2E
-        run: node tests/e2e/test_dashboard.spec.mjs
+          node tests/e2e/test_dashboard.spec.mjs
+
+  formal-verification:
+    name: Formal Verification (Lean 4 + TLA+ TLC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Lean 4 & verify formal/ProgressModel.lean
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:stable
+          export PATH="$HOME/.elan/bin:$PATH"
+          lean formal/ProgressModel.lean
+          python3 -c '
+          import re, sys
+          s = open("formal/ProgressModel.lean", encoding="utf-8").read()
+          out, i, depth, n = [], 0, 0, len(s)
+          while i < n:
+              if depth == 0 and s[i] == "\"":
+                  out.append(" ")
+                  i += 1
+                  while i < n:
+                      if s[i] == "\\" and i + 1 < n:
+                          i += 2
+                      elif s[i] == "\"":
+                          i += 1
+                          break
+                      else:
+                          i += 1
+              elif depth == 0 and s[i:i+2] == "--":
+                  j = s.find("\n", i)
+                  i = n if j < 0 else j
+              elif s[i:i+2] == "/-":
+                  depth += 1; i += 2
+              elif depth > 0 and s[i:i+2] == "-/":
+                  depth -= 1; i += 2
+              elif depth == 0:
+                  out.append(s[i]); i += 1
+              else:
+                  i += 1
+          if depth != 0:
+              sys.exit("Unclosed Lean block comment in formal/ProgressModel.lean")
+          banned = r"\b(sorry|sorryAx|admit|axiom|native_decide|partial|unsafe|implemented_by|extern|ofReduceBool|trustCompiler)\b"
+          m = re.search(banned, "".join(out))
+          sys.exit(f"Banned Lean token found: {m.group(0)}" if m else 0)
+          '
+      - name: Install TLA+ TLC & model-check formal/MangaSync.tla
+        run: |
+          curl -fsSL -o /tmp/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          java -XX:+UseParallelGC -cp /tmp/tla2tools.jar tlc2.TLC -metadir /tmp/tlc_states -workers auto -config formal/MangaSync.cfg formal/MangaSync.tla

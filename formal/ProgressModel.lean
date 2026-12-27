@@ -84,7 +84,7 @@ def xtcToSource (P S sc : Nat) : Nat :=
     let cl := min sc (S - 1)
     roundHalfEven (cl * (P - 1)) (S - 1)
 
-/-- Clean fixed `source_page_to_xtc_screen` (fixing the `spc == 1` clamping bug `[5A]`!). -/
+/-- Clean `source_page_to_xtc_screen` (for `P ≥ 1, S ≥ 1`), clamping single-page chapters to `start`. -/
 def sourceToXtc (start P S sp : Nat) : Nat :=
   if P ≤ 1 ∨ S ≤ 1 then start
   else

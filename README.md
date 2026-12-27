@@ -64,7 +64,8 @@ flowchart LR
 | `XTC_LAYOUT_MODE` / `XTC_SPREAD_MODE` | `smart_panels` / `split` | Layout (`smart_panels`, `whole`, `landscape_halves`) and spreads (`split`, `auto_rotate`, `upright`) |
 | `XTC_DESCREEN_HALFTONES` / `XTC_FLAT_FIELD` / `XTC_CONTRAST_COLOR` | `true` / `true` / `true` | Halftone Moiré suppression, spine flat-fielding, and contrast-preserving color conversion |
 | `XTC_TYPOGRAPHY_PACK` / `XTC_KEEP_COVER_UPRIGHT` | `false` / `false` | Optional small-text panel zoom floor and upright cover preservation |
-| `XTC_XTH_LEVELS` / `XTC_DETECTOR` | *(auto)* / `classical` | Optional 4-level 2-bit calibration (`0,65,185,255`) and registered `PanelDetector` slug |
+| `XTC_XTH_LEVELS` | *(auto)* | Optional 4-level 2-bit calibration (`0,65,185,255`) |
+| `KOMAPRESS_DEVICE` | `AUTO` | OpenVINO hardware accelerator preference for RTMDet-Ins-960 (`AUTO` prefers Intel NPU → Intel iGPU → CPU) |
 | `XTC_PRUNE_FOLIOS` / `XTC_DIAGONAL_PANELS` / `XTC_SKIP_BLANK_PAGES` | `true` / `true` / `true` | Margin folio pruning, diagonal panel splitting, and blank flyleaf skipping |
 | `XTC_PROGRESS_BAR` / `XTC_PAGE_NUMBERS` / `XTC_EMBED_THUMBNAIL` | `false` / `false` / `false` | Stamped progress bar, 5×7 page counter (`N/Total`), and stock firmware cover thumbnail |
 

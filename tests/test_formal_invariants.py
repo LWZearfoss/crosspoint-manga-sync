@@ -1,8 +1,8 @@
-"""Permanent formal-invariant & adversarial regression tests for crosspoint-manga-sync v3.0.0.
+"""Permanent formal-invariant & adversarial regression tests for crosspoint-manga-sync v4.0.0.
 
 Codifies every arithmetic theorem formally verified in `formal/ProgressModel.lean`,
 every safety/liveness invariant verified by TLC in `formal/MangaSync.tla`, and
-every confirmed bug from the Systems & Sync adversarial audit (H-SYS-01 .. H-SYS-12).
+end-to-end sync, resilience, Unicode, companion-plugin, and security invariants.
 """
 
 from __future__ import annotations
@@ -91,11 +91,11 @@ def _mk_vol(out_dir: Path, slug: str, vol_num: int, sig: str, chaps: list[Chapte
 
 
 # =============================================================================
-# 1. Lean 4 ProgressModel.lean Arithmetic Theorems (Formal 5A & 5B)
+# 1. Lean 4 ProgressModel.lean Arithmetic Theorems
 # =============================================================================
 
 
-def test_formal_5a_screen_source_page_galois_invariants() -> None:
+def test_screen_source_page_galois_invariants() -> None:
     """Lean 4 `galois_exact_left_inverse`, bounds, monotonicity, endpoints, and `spc == 1` clamping."""
     for P in range(1, 36):
         for S in range(1, 36):
@@ -113,12 +113,12 @@ def test_formal_5a_screen_source_page_galois_invariants() -> None:
                 for p in range(P):
                     assert xtc_screen_to_source_page(ch, gs[p]) == p
 
-    # spc == 1 with stale out-of-range lastPageRead=5 must clamp to ch.start_page (H-SYS-03B / 5A)
+    # spc == 1 with stale out-of-range lastPageRead=5 must clamp to ch.start_page
     ch1 = ChapterSpan("Ch 10.5", "10.5", 20, 22, source_page_count=1)
     assert source_page_to_xtc_screen(ch1, 5) == 20
 
 
-def test_formal_5b_bp_and_percent_galois_adjoint_monotonicity() -> None:
+def test_bp_and_percent_galois_adjoint_monotonicity() -> None:
     """Lean 4 `pageFromBpUnified_mono`, `pageFromBp_galois_connection`, & `pageFromBp_exact_roundtrip_highres`."""
     for N in (2, 3, 7, 13, 50, 99, 100, 149):
         prev_p = -1
@@ -136,12 +136,12 @@ def test_formal_5b_bp_and_percent_galois_adjoint_monotonicity() -> None:
 
 
 # =============================================================================
-# 2. TLA+ MangaSync.tla Safety & Liveness Invariants (Formal 5C..5G + H-SYS-01..06)
+# 2. TLA+ MangaSync.tla Safety & Liveness Invariants
 # =============================================================================
 
 
-def test_h_sys_01_graphql_html_and_null_data_never_wipe_catalog(tmp_path: Path) -> None:
-    """H-SYS-01 Critical: HTTP 200 HTML / data:null raises instead of wiping catalog & deleting XTC/cache."""
+def test_graphql_html_and_null_data_never_wipe_catalog(tmp_path: Path) -> None:
+    """HTTP 200 HTML / data:null raises instead of wiping catalog & deleting XTC/cache."""
     cfg = _settings(tmp_path)
     st = SyncState(cfg.state_path)
     chaps = [ChapterSpan("Ch 1", "1", 0, 9, suwayomi_chapter_id=101, source_page_count=10)]
@@ -170,8 +170,8 @@ def test_h_sys_01_graphql_html_and_null_data_never_wipe_catalog(tmp_path: Path) 
     asyncio.run(_run())
 
 
-def test_formal_5d_5e_h_sys_02_writeback_races_rechunk_and_zombie_gc(tmp_path: Path) -> None:
-    """TLA+ `NoLostWriteback`, `DeletedSeriesWritebackGC`, H-SYS-02a/b/c (future chapters, CAS clear, name match)."""
+def test_writeback_races_rechunk_and_zombie_gc(tmp_path: Path) -> None:
+    """TLA+ `NoLostWriteback`, `DeletedSeriesWritebackGC`, future-chapter isolation, CAS clear, and name matching."""
     cfg = _settings(tmp_path, suwayomi_writeback=True, suwayomi_pull_progress=False)
 
     # 2A: Re-chunking never marks future unread chapters (108..110) read
@@ -226,8 +226,8 @@ def test_formal_5d_5e_h_sys_02_writeback_races_rechunk_and_zombie_gc(tmp_path: P
     assert st_c.list_pending_suwayomi_writebacks() == []
 
 
-def test_formal_5c_h_sys_03_04_offline_rtc_and_contiguous_seed(tmp_path: Path) -> None:
-    """TLA+ `OfflineNeverRegressesOnline`, H-SYS-04 (NTP after ts=0), and H-SYS-03 (contiguous seed + bad lastPageRead)."""
+def test_offline_rtc_and_contiguous_seed(tmp_path: Path) -> None:
+    """TLA+ `OfflineNeverRegressesOnline`, NTP event acceptance after ts=0, and contiguous read seeding."""
     cfg = _settings(tmp_path)
     st = SyncState(cfg.state_path)
     chaps = [ChapterSpan(f"Chapter {i}", str(i), (i - 1) * 10, (i - 1) * 10 + 9, 300 + i, 10) for i in range(1, 7)]
@@ -236,13 +236,13 @@ def test_formal_5c_h_sys_03_04_offline_rtc_and_contiguous_seed(tmp_path: Path) -
     st.set_series(series)
     st.mark_downloaded("ClockS/Vol 01.xtc", "sig1")
 
-    # H-SYS-03: Ch 1-3 read, Ch 4 unread, Ch 5 read -> seeds at Ch 4 (page 30), never skips unread Ch 4
+    # Contiguous seeding: Ch 1-3 read, Ch 4 unread, Ch 5 read -> seeds at Ch 4 (page 30), never skips unread Ch 4
     meta = {tmp_path / f"c{i}.cbz": {"id": 300 + i, "isRead": i in (1, 2, 3, 5), "lastPageRead": "bad" if i == 4 else 0, "pageCount": 10} for i in range(1, 7)}
     assert _maybe_seed_suwayomi_progress(cfg, st, series, meta) is True
     p_seed = st.get_reading_progress("ClockS/Vol 01.xtc")
     assert p_seed is not None and p_seed.chapter_name == "Chapter 4" and p_seed.page_in_volume == 30
 
-    # H-SYS-04: offline ts=0 followed by 30s-old NTP event MUST accept NTP event
+    # NTP acceptance: offline ts=0 followed by 30s-old NTP event MUST accept NTP event
     st2 = SyncState(tmp_path / "cfg2" / "state.db")
     st2.set_series(series)
     st2.mark_downloaded("ClockS/Vol 01.xtc", "sig1")
@@ -250,13 +250,13 @@ def test_formal_5c_h_sys_03_04_offline_rtc_and_contiguous_seed(tmp_path: Path) -
     rec_ntp, dup_ntp = st2.record_device_progress("/Manga/ClockS/Vol 01.xtc", event_id="ntp2", event_ts=time.time() - 30, page_index=45)
     assert not dup_ntp and rec_ntp is not None and rec_ntp.page_in_volume == 45
 
-    # Formal 5C: later stale offline ts=0 event (page=4) MUST NOT regress RTC progress (page=45)
+    # OfflineNeverRegressesOnline: later stale offline ts=0 event (page=4) MUST NOT regress RTC progress (page=45)
     rec_clob, dup_clob = st2.record_device_progress("/Manga/ClockS/Vol 01.xtc", event_id="off3", event_ts=0.0, page_index=4)
     assert dup_clob and rec_clob is not None and rec_clob.page_in_volume == 45
 
 
-def test_formal_5f_5g_h_sys_05_06_sidecar_append_carry_and_suffix_probe(tmp_path: Path) -> None:
-    """TLA+ `SidecarResetSafety` (5F/5G), H-SYS-05 (bundle rebuild), and H-SYS-06 (1-byte suffix probe)."""
+def test_sidecar_append_carry_and_suffix_probe(tmp_path: Path) -> None:
+    """TLA+ `SidecarResetSafety`, mid-bundle rebuild preservation, and 1-byte suffix range probe exclusion."""
     cfg = _settings(tmp_path, suwayomi_writeback=False)
     app = create_app(cfg, enable_background_sync=False)
     st: SyncState = app.state.sync_state
@@ -285,7 +285,7 @@ def test_formal_5f_5g_h_sys_05_06_sidecar_append_carry_and_suffix_probe(tmp_path
     carried = st.get_pending_progress_reset("S/Vol 01.xtc", signature="sigB")
     assert carried is not None and carried.target_page == 15
 
-    # H-SYS-06: 1-byte suffix range probe MUST NOT mark full volume synced
+    # 1-byte suffix range probe MUST NOT mark full volume synced
     st.synced_volumes.clear()
     client = TestClient(app)
     r_tail = client.get(f"/s/{tok}/files/S/Vol 01.xtc", headers={"Range": "bytes=-1"})
@@ -293,13 +293,13 @@ def test_formal_5f_5g_h_sys_05_06_sidecar_append_carry_and_suffix_probe(tmp_path
 
 
 # =============================================================================
-# 3. Resilience, Symlinks, Unicode, Companion Plugin & Security (H-SYS-07..11)
+# 3. Resilience, Symlinks, Unicode, Companion Plugin & Security
 # =============================================================================
 
 
-def test_h_sys_07_08_09_11_resilience_symlinks_unicode_and_csrf(tmp_path: Path) -> None:
-    """H-SYS-07 (malformed migration & 0-byte WAL), H-SYS-08 (symlinks), H-SYS-09 (emoji/slug/NFC), H-SYS-11 (CSRF/Secure)."""
-    # H-SYS-07: malformed state.json + 0-byte DB with corrupt WAL + corrupt snapshot row all recover cleanly
+def test_resilience_symlinks_unicode_and_csrf(tmp_path: Path) -> None:
+    """Malformed migration & 0-byte WAL recovery, symlinked subdirs, emoji/slug/NFC normalization, and CSRF/Secure cookies."""
+    # Malformed state.json + 0-byte DB with corrupt WAL + corrupt snapshot row all recover cleanly
     for name, raw in [
         ("dup", json.dumps({"tracked_series": ["A", "A"]})),
         ("null", json.dumps({"tracked_series": None})),
@@ -323,7 +323,7 @@ def test_h_sys_07_08_09_11_resilience_symlinks_unicode_and_csrf(tmp_path: Path) 
         conn.commit()
     assert "Ok" in SyncState(zdb).tracked_series
 
-    # H-SYS-08: symlinked subdir detected & dangling symlink does not crash
+    # Symlinked subdir detected & dangling symlink does not crash
     enc = _settings(tmp_path).to_encoder_config()
     real_d = tmp_path / "real_pages"
     real_d.mkdir()
@@ -338,7 +338,7 @@ def test_h_sys_07_08_09_11_resilience_symlinks_unicode_and_csrf(tmp_path: Path) 
     broken.symlink_to(tmp_path / "missing.cbz")
     assert len(compute_volume_signature([("Ch 1", "1", broken)], enc)) == 16
 
-    # H-SYS-09: emoji dirs separate, lossy slugs order-independent, NFC == NFD progress path
+    # Emoji dirs separate, lossy slugs order-independent, NFC == NFD progress path
     dl = tmp_path / "dl"
     for sym in ("⭐", "🔥"):
         (dl / "mangas" / "Src" / sym).mkdir(parents=True)
@@ -354,7 +354,7 @@ def test_h_sys_07_08_09_11_resilience_symlinks_unicode_and_csrf(tmp_path: Path) 
         f"{safe_folder_name(nfd_name)}/Vol 01.xtc"
     )
 
-    # H-SYS-11: Secure cookie under https PUBLIC_URL, missing Origin & HTTP downgrade blocked, :443 allowed
+    # Secure cookie under https PUBLIC_URL, missing Origin & HTTP downgrade blocked, :443 allowed
     cfg_sec = _settings(tmp_path / "sec", public_url="https://manga.example.com", web_user="admin", web_pass="pw123")
     app = create_app(cfg_sec, enable_background_sync=False)
     client = TestClient(app, raise_server_exceptions=False)
@@ -370,8 +370,8 @@ def test_h_sys_07_08_09_11_resilience_symlinks_unicode_and_csrf(tmp_path: Path) 
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js required for plugin.js test")
-def test_h_sys_10_plugin_js_ack_error_and_partial_flush(tmp_path: Path) -> None:
-    """H-SYS-10: plugin.js throws on /progress-ack HTTP 500 and flushes partial acks in finally on writeFile error."""
+def test_plugin_js_ack_error_and_partial_flush(tmp_path: Path) -> None:
+    """plugin.js throws on /progress-ack HTTP 500 and flushes partial acks in finally on writeFile error."""
     cfg = _settings(tmp_path)
     pjs = tmp_path / "plugin.js"
     pjs.write_text(build_plugin_files(cfg, "tok")["plugin.js"], encoding="utf-8")
@@ -410,8 +410,8 @@ async function run(mode) {
     assert res["s2"]["acks"][0]["applied"] == [{"rel_path": "A/Vol 01.xtc", "signature": "s1"}]
 
 
-def test_round2_adversarial_sync_and_outbox_regressions(tmp_path: Path) -> None:
-    """Permanent synthetic regression suite covering ALL 13 Round 2 Formal & Systems Critic findings (C1..C13)."""
+def test_sync_outbox_and_cas_invariants(tmp_path: Path) -> None:
+    """Synthetic regression suite covering join-semilattice writeback outbox, CAS clears, and progress-sync invariants."""
     from crosspoint_manga_sync.progress import (
         _norm_chapter_key,
         rel_path_from_book_path,
@@ -493,7 +493,7 @@ def test_round2_adversarial_sync_and_outbox_regressions(tmp_path: Path) -> None:
     rem5 = resolve_volume_change_progress(rec5, st5.synced_volume_snapshots["DupS/Vol 01.xtc"], "DupS/Vol 01.xtc", "sig2", shifted_dup, 55)
     assert rem5.target_page == 45  # second Extra (40+5), NOT first Extra (10+5=15)!
 
-    # C6: Expired/evicted /bundle/<id>/files/... MUST NOT non-atomically mark_downloaded
+    # C6: Expired/evicted /bundle/<id>/files/... MUST fail closed with 410 Gone (never non-atomically mark_downloaded)
     cfg6 = _settings(tmp_path / "c6", suwayomi_writeback=False)
     app6 = create_app(cfg6, enable_background_sync=False)
     st6: SyncState = app6.state.sync_state
@@ -502,7 +502,7 @@ def test_round2_adversarial_sync_and_outbox_regressions(tmp_path: Path) -> None:
     st6.set_series(SeriesInfo("S6", "S6", "A", "ONGOING", "manual", None, True, 1, [v6]))
     with TestClient(app6) as cl6:
         r6 = cl6.get(f"/s/{tok6}/bundle/expired_id/files/S6/Vol 01.xtc")
-        assert r6.status_code == 200 and st6.synced_volumes == {}
+        assert r6.status_code == 410 and st6.synced_volumes == {}
 
     # C7: Delayed pre-download RTC event MUST NOT clobber armed pending_progress_resets
     st7 = SyncState(tmp_path / "c7" / "state.db")
@@ -539,7 +539,7 @@ def test_round2_adversarial_sync_and_outbox_regressions(tmp_path: Path) -> None:
     st9.record_device_progress("/Manga/S9/Vol 01.xtc", event_id="tx1", event_ts=1000.0, page_index=4, enqueue_writeback=True)
     assert len(SyncState(tmp_path / "c9" / "state.db").list_pending_suwayomi_writebacks()) == 1
 
-    # C10: _apply_self_volume_reset preserves ts_is_rtc=False on offline progress (H-SYS-04)
+    # _apply_self_volume_reset preserves ts_is_rtc=False on offline progress
     st10 = SyncState(tmp_path / "c10" / "state.db")
     st10.set_series(SeriesInfo("S10", "S10", "A", "ONGOING", "manual", None, True, 2, [_mk_vol(cfg.output_dir, "S10", 1, "sig1", c7a)]))
     st10.mark_downloaded("S10/Vol 01.xtc", "sig1")
@@ -588,8 +588,8 @@ def test_round2_adversarial_sync_and_outbox_regressions(tmp_path: Path) -> None:
     assert st13.reading_progress["A/Vol 01.xtc"].ts_is_rtc is False
 
 
-def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> None:
-    """Permanent synthetic regression suite covering ALL 9 Round 3 crosspoint-manga-sync findings (F3-1..F3-9)."""
+def test_carry_forward_matching_and_clock_invariants(tmp_path: Path, monkeypatch) -> None:
+    """Synthetic regression suite covering append carry-forward, chapter matching, clock-lag, and sticky-RTC invariants."""
     import asyncio
     import io
     import sqlite3
@@ -608,7 +608,7 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
         match_downloaded_chapters_with_meta,
     )
 
-    # --- F3-1: Append-only carry-forward preserves progress_dest sidecar & bundle sort priority ---
+    # --- Append-only carry-forward preserves progress_dest sidecar & bundle sort priority ---
     d1 = tmp_path / "f3_1"
     cfg1 = _settings(d1, suwayomi_writeback=False)
     app1 = create_app(cfg1, enable_background_sync=False)
@@ -634,13 +634,13 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     a_ser = SeriesInfo("Alpha", "Alpha", "", "ONGOING", "manual", None, True, 1, [a_v1])
     st1.replace_series_map({"Alpha": a_ser, "Zeta": z_ser})
     sc_z1 = st1.build_sidecar_payload(z_ser, z_v1_sig2)
-    assert "progress_dest" in sc_z1 and sc_z1["target_page"] == "10", f"F3-1: carry-forward dropped progress_dest: {sc_z1}"
+    assert "progress_dest" in sc_z1 and sc_z1["target_page"] == "10", f"carry-forward dropped progress_dest: {sc_z1}"
     with TestClient(app1) as cli1:
         upd = cli1.get(f"/s/{tok1}/updates").json()
         sync_all = upd["items"][0]
-        assert sync_all["files"][0] == "Zeta/Vol 01.xtc", f"F3-1: Zeta carry-forward not prioritized first: {sync_all['files']}"
+        assert sync_all["files"][0] == "Zeta/Vol 01.xtc", f"Zeta carry-forward not prioritized first: {sync_all['files']}"
 
-    # --- F3-2: Two-pass match_downloaded_chapters_with_meta never steals another chapter's exact match ---
+    # --- Two-pass match_downloaded_chapters_with_meta never steals another chapter's exact match ---
     d2 = tmp_path / "f3_2"
     d2.mkdir()
     (d2 / "Chapter 1 - The Awakening.cbz").write_bytes(b"a")
@@ -651,10 +651,10 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     ]
     matched2, meta2 = match_downloaded_chapters_with_meta(d2, gql2)
     by_name2 = {p.name: meta2.get(p, {}).get("id") for _, _, p in matched2}
-    assert by_name2["Chapter 1 - Extra.cbz"] == 2, f"F3-2: exact match stolen: {by_name2}"
-    assert by_name2["Chapter 1 - The Awakening.cbz"] == 1, f"F3-2: fallback chapter lost: {by_name2}"
+    assert by_name2["Chapter 1 - Extra.cbz"] == 2, f"exact match stolen: {by_name2}"
+    assert by_name2["Chapter 1 - The Awakening.cbz"] == 1, f"fallback chapter lost: {by_name2}"
 
-    # --- F3-3: Chapterless live volumes do NOT create permanent zombie outbox entries ---
+    # --- Chapterless live volumes do NOT create permanent zombie outbox entries ---
     d3 = tmp_path / "f3_3"
     cfg3 = _settings(d3, suwayomi_writeback=True)
     app3 = create_app(cfg3, enable_background_sync=False)
@@ -666,9 +666,9 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     with TestClient(app3) as cli3:
         r3 = cli3.post(f"/s/{tok3}/events/progress", json={"book": "/Manga/NoCh/Vol 01.xtc", "page": 5, "ts": 1750000200})
         assert r3.status_code == 200
-    assert st3.list_pending_suwayomi_writebacks() == [], "F3-3: chapterless volume created zombie outbox entry!"
+    assert st3.list_pending_suwayomi_writebacks() == [], "chapterless volume created zombie outbox entry!"
 
-    # --- F3-4: Deterministic signature + ESP32 clock lag acceptance + offline ts=0 pending protection ---
+    # --- Deterministic signature + ESP32 clock lag acceptance + offline ts=0 pending protection ---
     zbytes = build_plugin_zip(cfg1, tok1)
     with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
         dev_cfg = json.loads(zf.read("manga/device.json").decode("utf-8"))
@@ -697,7 +697,7 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     assert dup_lag is False and rec_lag is not None and rec_lag.page_in_volume == 25
     assert st4.get_pending_progress_reset("S4/Vol 01.xtc", signature="sig_new") is None
 
-    # --- F3-5: Clean full sync prunes orphaned synced_volume_snapshots / synced_volumes / pending_progress_resets ---
+    # --- Clean full sync prunes orphaned synced_volume_snapshots / synced_volumes / pending_progress_resets ---
     d5 = tmp_path / "f3_5"
     cfg5 = _settings(d5, suwayomi_writeback=True)
     st5 = SyncState(cfg5.state_path)
@@ -717,7 +717,7 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     asyncio.run(_drain_pending_suwayomi_writebacks(cfg5, st5, allow_gc=True))
     assert st5.list_pending_suwayomi_writebacks() == []
 
-    # --- F3-6: Corrupt non-integer suwayomi_chapter_id in SQLite must NOT crash SyncState.__init__ ---
+    # --- Corrupt non-integer suwayomi_chapter_id in SQLite must NOT crash SyncState.__init__ ---
     d6 = tmp_path / "f3_6"
     st6 = SyncState(d6 / "state.db")
     st6.reading_progress["S6/Vol 01.xtc"] = ReadingProgress("S6/Vol 01.xtc", "s6", "Ch 1", "1", 0, 3, 3, 20, 100.0, "e", True, 100.0, 42)
@@ -728,13 +728,13 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     st6_reloaded = SyncState(d6 / "state.db")
     assert st6_reloaded.reading_progress["S6/Vol 01.xtc"].suwayomi_chapter_id is None
 
-    # --- F3-7: Vulgar fractions never collide across spaces or in state.norm_key ---
+    # --- Vulgar fractions never collide across spaces or in state.norm_key ---
     assert _norm_chapter_key("Ch. 1 ½") == "ch1.5" == _norm_chapter_key("Ch. 1½") != _norm_chapter_key("Ch. 15")
     assert _norm_chapter_key("Extra ½") == "extra0.5" != _norm_chapter_key("Extra 5")
     assert norm_key("Ch. 1½") == "ch1.5" == norm_key("Ch. 1 ½") != norm_key("Ch. 112")
     assert norm_key("Extra ½") == "extra0.5" != norm_key("Extra 5")
 
-    # --- F3-8: Unsynced live_vol rebuild preserves Sticky-RTC and blocks offline regression ---
+    # --- Unsynced live_vol rebuild preserves Sticky-RTC and blocks offline regression ---
     d8 = tmp_path / "f3_8"
     cfg8 = _settings(d8)
     st8 = SyncState(cfg8.state_path)
@@ -746,7 +746,7 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     rec8, dup8 = st8.record_device_progress("/Manga/S8/Vol 01.xtc", page_index=5, event_ts=0.0)
     assert dup8 is True and rec8 is not None and rec8.page_in_volume == 20 and rec8.ts_is_rtc is True
 
-    # --- F3-9: _join_writeback_locked preserves rec.ts_is_rtc=True when cur wins on position ---
+    # --- _join_writeback_locked preserves rec.ts_is_rtc=True when cur wins on position ---
     d9 = tmp_path / "f3_9"
     st9 = SyncState(d9 / "state.db")
     st9.enqueue_suwayomi_writeback(
@@ -761,8 +761,8 @@ def test_round3_adversarial_sync_regressions(tmp_path: Path, monkeypatch) -> Non
     assert joined9.page_in_volume == 25 and joined9.ts_is_rtc is True and joined9.rtc_updated_at == 1750000200.0
 
 
-def test_round4_adversarial_sync_regressions(tmp_path: Path) -> None:
-    """Permanent synthetic regression suite covering ALL 3 Round 4 crosspoint-manga-sync findings (F4-1..F4-3) + device.json.example."""
+def test_cold_start_outbox_revert_and_ranking_invariants(tmp_path: Path) -> None:
+    """Synthetic regression suite covering cold-start outbox durability, post-revert offline monotonicity, and chapter matching."""
     from fastapi.testclient import TestClient
 
     from crosspoint_manga_sync.app import create_app
@@ -770,7 +770,7 @@ def test_round4_adversarial_sync_regressions(tmp_path: Path) -> None:
     from crosspoint_manga_sync.state import SeriesInfo, SyncState
     from crosspoint_manga_sync.suwayomi import match_downloaded_chapters_with_meta
 
-    # --- F4-1: Cold-start webhook before initial sync MUST NOT wipe durable outbox; chapterless Vol 02 never enqueued ---
+    # --- Cold-start webhook before initial sync MUST NOT wipe durable outbox; chapterless Vol 02 never enqueued ---
     d1 = tmp_path / "f4_1"
     cfg1 = _settings(d1, suwayomi_writeback=True)
     # Pre-seed SQLite with a downloaded volume snapshot (simulating a server restart before first sync populates series_map)
@@ -791,13 +791,13 @@ def test_round4_adversarial_sync_regressions(tmp_path: Path) -> None:
     assert {k for k, _ in st1.list_pending_suwayomi_writebacks()} == {
         "PirateSaga/Vol 01.xtc",
         "PirateSaga/Vol 02.xtc",
-    }, f"F4-1a: cold-start webhook wiped its own durable outbox: {st1.list_pending_suwayomi_writebacks()}"
+    }, f"cold-start webhook wiped its own durable outbox: {st1.list_pending_suwayomi_writebacks()}"
     # Reload from SQLite to confirm durability across restart
     st1_re = SyncState(cfg1.state_path)
     assert {k for k, _ in st1_re.list_pending_suwayomi_writebacks()} == {
         "PirateSaga/Vol 01.xtc",
         "PirateSaga/Vol 02.xtc",
-    }, "F4-1a: cold-start outbox not persisted to SQLite!"
+    }, "cold-start outbox not persisted to SQLite!"
 
     # Chapterless Vol 02 alongside chaptered Vol 01 in a Suwayomi series MUST NOT enqueue a zombie outbox entry!
     v_ch = _mk_vol(cfg1.output_dir, "MixS", 1, "sig_m1", [ChapterSpan("Ch 1", "1", 0, 19, 101, 20)])
@@ -808,9 +808,9 @@ def test_round4_adversarial_sync_regressions(tmp_path: Path) -> None:
         r_nc = cli1.post(f"/s/{tok1}/events/progress", json={"book": "/Manga/MixS/Vol 02.xtc", "page": 5, "ts": 1750000200})
         assert r_nc.status_code == 200
     wb_keys = [k for k, _ in st1.list_pending_suwayomi_writebacks()]
-    assert "MixS/Vol 02.xtc" not in wb_keys, f"F4-1b: chapterless Vol 02 created zombie outbox entry: {wb_keys}"
+    assert "MixS/Vol 02.xtc" not in wb_keys, f"chapterless Vol 02 created zombie outbox entry: {wb_keys}"
 
-    # --- F4-2: OfflineNeverRegressesOnline still holds after an acked volume_change_revert ---
+    # --- OfflineNeverRegressesOnline still holds after an acked volume_change_revert ---
     d2 = tmp_path / "f4_2"
     cfg2 = _settings(d2)
     st2 = SyncState(cfg2.state_path)
@@ -827,9 +827,9 @@ def test_round4_adversarial_sync_regressions(tmp_path: Path) -> None:
     assert st2.reading_progress["S2/Vol 01.xtc"].page_in_volume == 10
     # Backward offline ts=0 event (page=5) MUST be rejected!
     rec2, dup2 = st2.record_device_progress("/Manga/S2/Vol 01.xtc", page_index=5, event_ts=0.0, event_signature="sig_new")
-    assert dup2 is True and rec2 is not None and rec2.page_in_volume == 10, f"F4-2: offline ts=0 regressed volume_change_revert: {rec2}"
+    assert dup2 is True and rec2 is not None and rec2.page_in_volume == 10, f"offline ts=0 regressed volume_change_revert: {rec2}"
 
-    # --- F4-3: Pass-2 global best-score ranking never lets Chapter 1 steal TeamX_Chapter 1 - Extra.cbz ---
+    # --- Pass-2 global best-score ranking never lets Chapter 1 steal TeamX_Chapter 1 - Extra.cbz ---
     d3 = tmp_path / "f4_3"
     d3.mkdir()
     (d3 / "TeamX_Chapter 1 - Extra.cbz").write_bytes(b"e")
@@ -840,8 +840,8 @@ def test_round4_adversarial_sync_regressions(tmp_path: Path) -> None:
     ]
     matched3, meta3 = match_downloaded_chapters_with_meta(d3, gql3)
     by_name3 = {p.name: meta3.get(p, {}).get("id") for _, _, p in matched3}
-    assert by_name3["TeamX_Chapter 1 - Extra.cbz"] == 2, f"F4-3: Pass-2 stole scanlator-prefixed suffix match: {by_name3}"
-    assert by_name3["TeamX_Chapter 1 - The Awakening.cbz"] == 1, f"F4-3: Chapter 1 lost fallback file: {by_name3}"
+    assert by_name3["TeamX_Chapter 1 - Extra.cbz"] == 2, f"Pass-2 stole scanlator-prefixed suffix match: {by_name3}"
+    assert by_name3["TeamX_Chapter 1 - The Awakening.cbz"] == 1, f"Chapter 1 lost fallback file: {by_name3}"
 
     # --- Housekeeping: crosspoint-plugin/manga/device.json.example stays in sync with plugin.py signature ---
     example_path = Path(__file__).resolve().parents[1] / "crosspoint-plugin" / "manga" / "device.json.example"
@@ -850,18 +850,18 @@ def test_round4_adversarial_sync_regressions(tmp_path: Path) -> None:
         assert '"signature":"{meta.signature}"' in ex_cfg["events"][ev_k]["request"]["body"], f"device.json.example missing signature on {ev_k}"
 
 
-def test_critic_r2_state_atomicity_and_config_bit_depth(tmp_path: Path) -> None:
-    """Permanent regressions for Critic R2 m-5 (atomic progress-bin target), m-6 (SQLite rollback), m-7 (bit_depth)."""
+def test_state_atomicity_and_config_bit_depth(tmp_path: Path) -> None:
+    """Synthetic regressions for atomic progress-bin target resolution, SQLite rollback safety, and strict XTC_BIT_DEPTH validation."""
     import sqlite3
 
-    # m-7: XTC_BIT_DEPTH rejects invalid values instead of coercing to 2
+    # XTC_BIT_DEPTH rejects invalid values instead of coercing to 2
     for bad_bd in ("0", "3", "-1"):
         with pytest.raises(ValueError, match="XTC_BIT_DEPTH"):
             Settings.from_env({"XTC_BIT_DEPTH": bad_bd})
     assert Settings.from_env({"XTC_BIT_DEPTH": "1"}).xtc_bit_depth == 1
     assert Settings.from_env({"XTC_BIT_DEPTH": "2"}).xtc_bit_depth == 2
 
-    # m-5 & m-6: atomic resolve_progress_bin_target + in-memory state stays untouched on SQLite OperationalError
+    # Atomic resolve_progress_bin_target + in-memory state stays untouched on SQLite OperationalError
     cfg = _settings(tmp_path / "r2_atom")
     st = SyncState(cfg.state_path)
     ch = [ChapterSpan("Ch 1", "1", 0, 9, 101, 10), ChapterSpan("Ch 2", "2", 10, 19, 102, 10)]

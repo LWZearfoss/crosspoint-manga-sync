@@ -7,14 +7,14 @@ import os
 from collections.abc import Iterable
 from pathlib import Path
 
-from komapress import (
+from crosspoint_manga_sync.komapress_native import (
     EncoderConfig,
     build_xtc_volume,
     get_or_encode_chapter_cached,
     inspect_xtc,
+    is_hybrid_available,
     natural_sort_key,
 )
-
 from crosspoint_manga_sync.progress import ChapterSpan
 
 
@@ -54,7 +54,8 @@ def compute_volume_signature(
     container_flags = (
         f"pb={int(config.progress_bar)}:{config.progress_bar_height}:"
         f"pbs={int(config.progress_bar_skip_cover)}:"
-        f"pn={int(config.page_numbers)}:th={int(config.embed_thumbnail)}"
+        f"pn={int(config.page_numbers)}:th={int(config.embed_thumbnail)}:"
+        f"cp={int(config.footer_corner_pad)}:hyb={int(is_hybrid_available())}"
     )
     h = hashlib.sha1(f"komapress:{config.cache_signature()}:{container_flags}\n".encode("utf-8"))
     for label, _, p in items:
@@ -130,6 +131,7 @@ __all__ = [
     "compute_volume_signature",
     "encode_chapter_cached",
     "inspect_volume_chapters",
+    "inspect_xtc",
     "natural_sort_key",
     "write_volume",
 ]

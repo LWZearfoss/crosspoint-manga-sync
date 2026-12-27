@@ -6,11 +6,15 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
-if TYPE_CHECKING:
-    from komapress import EncoderConfig
-    from komapress.config import DitherMode, LayoutMode, SpreadMode
+from crosspoint_manga_sync.komapress_native import (
+    DitherMode,
+    EncoderConfig,
+    LayoutMode,
+    SpreadMode,
+    get_device_preset,
+)
 
 
 def _env_bool(env: Mapping[str, str], key: str, default: bool) -> bool:
@@ -45,8 +49,6 @@ def _resolve_device_geometry(
     raw_h: str,
 ) -> tuple[int, int, tuple[int, int, int, int], int]:
     """Resolve screen dimensions + hardware bezel safe insets from komapress presets."""
-    from komapress.devices import get_device_preset
-
     slug = preset_slug.strip().lower().replace("_", "-")
     if slug:
         try:
@@ -133,7 +135,6 @@ class Settings:
     xtc_keep_cover_upright: bool = False
     xtc_spread_mode: str = "split"
     xtc_xth_levels: tuple[float, float, float, float] | None = None
-    xtc_detector: str = "classical"
 
     @property
     def vol_ext(self) -> str:
@@ -153,8 +154,6 @@ class Settings:
         return self.config_dir / "secret.txt"
 
     def to_encoder_config(self, *, rtl: bool | None = None) -> EncoderConfig:
-        from komapress import EncoderConfig
-
         return EncoderConfig(
             width=self.xtc_width,
             height=self.xtc_height,
@@ -181,7 +180,6 @@ class Settings:
             keep_cover_upright=self.xtc_keep_cover_upright,
             spread_mode=cast("SpreadMode", self.xtc_spread_mode),
             xth_levels=self.xtc_xth_levels,
-            detector=self.xtc_detector,
         )
 
     @classmethod
@@ -256,7 +254,6 @@ class Settings:
             xtc_keep_cover_upright=_env_bool(src, "XTC_KEEP_COVER_UPRIGHT", False),
             xtc_spread_mode=src.get("XTC_SPREAD_MODE", "split").strip() or "split",
             xtc_xth_levels=xtc_xth_levels,
-            xtc_detector=src.get("XTC_DETECTOR", "classical").strip() or "classical",
         )
         # Fail fast on invalid screen dimensions, bezel insets, or layout/dither modes at startup
         settings.to_encoder_config()

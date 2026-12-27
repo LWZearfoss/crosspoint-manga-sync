@@ -229,18 +229,8 @@ class BundleTracker:
         now = time.monotonic()
         with self._lock:
             self._prune_locked(now)
-            return bundle_id in self._bundles
-
-    def get_staged_snapshot(self, bundle_id: str, rel_path: str) -> VolumeSnapshot | None:
-        now = time.monotonic()
-        with self._lock:
-            self._prune_locked(now)
             bundle = self._bundles.get(bundle_id)
-            if bundle is None:
-                return None
-            bundle.last_activity_at = now
-            staged = bundle.staged.get(rel_path)
-            return staged.snapshot if staged is not None else None
+            return bundle is not None and not bundle.committed
 
     def stage_volume(
         self,
@@ -261,21 +251,32 @@ class BundleTracker:
             bundle.staged[rel_path] = _StagedVolume(rel_path=rel_path, signature=signature, snapshot=snapshot)
             return True
 
-    def maybe_commit_on_sentinel(
+    def serve_or_commit_bundle_sidecar(
         self,
         bundle_id: str,
         meta_rel_path: str,
+        vol_rel: str,
         state: SyncState,
-    ) -> int:
-        """Atomically commit all staged volumes in one SQLite WAL transaction when `commit_sentinel` completes."""
+        *,
+        is_head: bool,
+    ) -> tuple[str, VolumeSnapshot | None]:
+        """Atomically validate bundle sidecar & commit on sentinel under lock.
+
+        Returns `(status, staged_snapshot)` where `status` is `"ok"`, `"expired"`, or `"incomplete"`.
+        """
         now = time.monotonic()
         with self._lock:
             self._prune_locked(now)
             bundle = self._bundles.get(bundle_id)
-            if bundle is None or bundle.committed or meta_rel_path != bundle.commit_sentinel:
-                return 0
+            if bundle is None or bundle.committed:
+                return "expired", None
+            bundle.last_activity_at = now
+            staged = bundle.staged.get(vol_rel)
+            snap = staged.snapshot if staged is not None else None
+            if is_head or meta_rel_path != bundle.commit_sentinel:
+                return "ok", snap
             if not all(rp in bundle.staged for rp in bundle.expected_vols):
-                return 0
+                return "incomplete", None
             to_commit = [bundle.staged[rp] for rp in bundle.expected_vols]
             bundle.committed = True
 
@@ -290,7 +291,7 @@ class BundleTracker:
 
         with self._lock:
             self._bundles.pop(bundle_id, None)
-        return len(to_commit)
+        return "ok", snap
 
 
 async def serve_volume_or_sidecar(
@@ -307,8 +308,10 @@ async def serve_volume_or_sidecar(
     if not is_safe_rel_path(rel_clean):
         raise HTTPException(status_code=400, detail="Invalid path")
 
+    if bundle_id is not None and (bundle_tracker is None or not bundle_tracker.has_bundle(bundle_id)):
+        raise HTTPException(status_code=410, detail="Bundle session expired; please refresh and retry")
+
     is_head = request.method.upper() == "HEAD"
-    active_bundle = bool(bundle_tracker is not None and bundle_id and bundle_tracker.has_bundle(bundle_id))
 
     # 1) Dynamic `<book>.meta.json` sidecar from staged bundle snapshot or live volume + progress state
     if rel_clean.endswith(".meta.json"):
@@ -319,10 +322,14 @@ async def serve_volume_or_sidecar(
         if series is None or vol is None:
             raise HTTPException(status_code=404, detail="Volume metadata not found")
 
-        if active_bundle and bundle_tracker is not None and bundle_id is not None:
-            staged_snap = bundle_tracker.get_staged_snapshot(bundle_id, vol_rel)
-            if not is_head:
-                await asyncio.to_thread(bundle_tracker.maybe_commit_on_sentinel, bundle_id, rel_clean, state)
+        if bundle_id is not None:
+            if bundle_tracker is None:
+                raise HTTPException(status_code=410, detail="Bundle session expired; please refresh and retry")
+            b_status, staged_snap = await asyncio.to_thread(
+                bundle_tracker.serve_or_commit_bundle_sidecar, bundle_id, rel_clean, vol_rel, state, is_head=is_head
+            )
+            if b_status != "ok":
+                raise HTTPException(status_code=410, detail="Bundle session expired or incomplete; please refresh and retry")
         elif bundle_tracker is not None:
             staged_snap = bundle_tracker.get_recent_direct_snapshot(vol_rel)
         else:
@@ -392,22 +399,25 @@ async def serve_volume_or_sidecar(
                 fh.close()
             raise HTTPException(status_code=500, detail="Failed to seek file") from None
 
-    # Exclude tiny suffix probes like `Range: bytes=-1` from marking a full volume synced (H-SYS-06)
+    # Exclude tiny suffix probes like `Range: bytes=-1` from marking a full volume synced
     is_suffix_probe = is_partial and range_hdr is not None and range_hdr.strip()[6:].strip().startswith("-") and content_len < file_size
     reaches_eof = file_size > 0 and end == file_size - 1 and not is_suffix_probe
     on_complete: Callable[[], None] | None = None
     tracked_bid: str | None = None
-    if bundle_tracker is not None and bundle_id is not None and active_bundle:
-        if bundle_tracker.begin_transfer(bundle_id):
-            tracked_bid = bundle_id
-        if reaches_eof and sent_sig is not None and tracked_bid is not None:
+    if bundle_id is not None:
+        if bundle_tracker is None or sent_sig is None or not bundle_tracker.begin_transfer(bundle_id):
+            with contextlib.suppress(OSError):
+                fh.close()
+            raise HTTPException(status_code=410, detail="Bundle session expired or volume superseded; please refresh and retry")
+        tracked_bid = bundle_id
+        if reaches_eof:
             bt_ref, bid_ref = bundle_tracker, tracked_bid
 
             def _stage_bundle() -> None:
                 bt_ref.stage_volume(bid_ref, rel_clean, sent_sig, sent_snap)
 
             on_complete = _stage_bundle
-    elif bundle_id is None and reaches_eof and sent_sig is not None:
+    elif reaches_eof and sent_sig is not None:
         def _mark_direct() -> None:
             state.mark_downloaded(rel_clean, sent_sig, sent_snap)
             if bundle_tracker is not None and sent_snap is not None:

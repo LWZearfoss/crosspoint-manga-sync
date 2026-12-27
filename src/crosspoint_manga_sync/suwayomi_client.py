@@ -207,7 +207,7 @@ async def push_progress_to_suwayomi(
         int(ch.suwayomi_chapter_id) for ch in chapters[:idx]
         if ch.suwayomi_chapter_id is not None and int(ch.suwayomi_chapter_id) > 0
     ]
-    # Exclude active AND all future chapters in this volume so re-chunking never marks unread chapters read (H-SYS-02a)
+    # Exclude active AND all future chapters in this volume so re-chunking never marks unread chapters read
     cur_and_future = {
         int(ch.suwayomi_chapter_id) for ch in chapters[idx:]
         if ch.suwayomi_chapter_id is not None and int(ch.suwayomi_chapter_id) > 0

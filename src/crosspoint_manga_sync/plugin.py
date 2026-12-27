@@ -96,13 +96,13 @@ def build_plugin_files(settings: Settings, api_secret: str) -> dict[str, str]:
         "title": "Manga Sync",
         "description": f"Sync subscribed manga volumes ({dims}) & chapter progress over Wi-Fi.",
         "author": settings.plugin_author,
-        "version": "3.0.0",
+        "version": "4.0.0",
     }
     device = {
         "title": "Manga Sync",
         "description": f"Download & sync manga volumes ({dims}) over Wi-Fi.",
         "author": settings.plugin_author,
-        "version": "3.0.0",
+        "version": "4.0.0",
         "browse": {
             "format": "json",
             "url": f"{base}/updates?page={{page}}&limit={{limit}}",
@@ -201,7 +201,7 @@ def build_plugin_files(settings: Settings, api_secret: str) -> dict[str, str]:
         },
     }
     lines = [
-        f"Manga Sync ({settings.device_name}) v3.0.0",
+        f"Manga Sync ({settings.device_name}) v4.0.0",
         "",
         "1. Copy this 'manga' folder into /plugins/manga/ on your CrossPoint SD card.",
         "2. On device, open Home -> Plugins -> Manga Sync.",

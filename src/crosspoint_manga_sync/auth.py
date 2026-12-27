@@ -100,7 +100,7 @@ def is_same_origin_header(
     sec_fetch_site: str | None = None,
     require_signal: bool = False,
 ) -> bool:
-    """Verify Origin/Sec-Fetch-Site matches Host & scheme with default-port normalization (H-SYS-11)."""
+    """Verify Origin/Sec-Fetch-Site matches Host & scheme with default-port normalization."""
     if not request_host:
         return not require_signal
     if origin:

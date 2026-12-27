@@ -13,6 +13,7 @@ from fastapi.responses import RedirectResponse
 
 from crosspoint_manga_sync.config import Settings
 from crosspoint_manga_sync.device_api import build_device_router
+from crosspoint_manga_sync.komapress_native import get_active_accelerator
 from crosspoint_manga_sync.state import SyncState, load_or_create_secret
 from crosspoint_manga_sync.suwayomi import run_sync_once
 from crosspoint_manga_sync.transfers import BundleTracker
@@ -66,7 +67,12 @@ def create_app(
 
     @app.get("/health")
     async def health():
-        return {"ok": True, "series_count": len(state.list_series()), "syncing": state.syncing}
+        return {
+            "ok": True,
+            "series_count": len(state.list_series()),
+            "syncing": state.syncing,
+            "accelerator": get_active_accelerator(),
+        }
 
     app.include_router(build_device_router(cfg, state, api_secret, bundle_tracker))
     app.include_router(build_web_router(cfg, state, api_secret, sync_lock))

@@ -646,8 +646,8 @@ def test_blocker3_new_volume_page0_does_not_leak_phantom_pending_reset(tmp_path:
     assert state.reading_progress["NewVolZero/Vol 02.xtc"].chapter_name == "Chapter 3"
 
 
-def test_v2_judge_regressions_non_ascii_decimal_merge_and_clobber(tmp_path: Path) -> None:
-    """Cover all 5 v2.0.0 Cold-Context Judge edge cases:
+def test_non_ascii_decimal_merge_and_clobber_invariants(tmp_path: Path) -> None:
+    """Verify five protocol & progress invariants:
     (1) Non-ASCII tokens & Basic Auth return 404/401 (never HTTP 500 TypeError),
     (2) Decimal chapters ('Chapter 1.5' vs 'Chapter 15') never collide in norm_key / _norm_chapter_key,
     (3) /progress-sync waits until target Vol 02 .xtc is actually downloaded after Vol 01 downloads first,
@@ -781,8 +781,8 @@ def test_v2_judge_regressions_non_ascii_decimal_merge_and_clobber(tmp_path: Path
     assert state.reading_progress["ClobberV2/Vol 02.xtc"].chapter_name == "Chapter 4"
 
 
-def test_v2_judge_chained_rebuild_merge_rechunk_and_live_to_live_migration(tmp_path: Path) -> None:
-    """High-signal regression tests for Cold-Context Final Judge Blockers 1 & 2:
+def test_chained_rebuild_merge_rechunk_and_live_to_live_migration(tmp_path: Path) -> None:
+    """Verify chained volume rebuilds and live-to-live cross-volume progress migration:
     (1) Preserving `updated_at` on `volume_change_revert` keeps chained rebuild -> 2->1 merge,
         chained rebuild -> 3->2 re-chunk, and post-rebuild stale out-of-order event rejection airtight!
     (2) Live-to-live cross-volume migration (2->3 ch/vol moving active Ch 3 from Vol 02 -> Vol 01 while

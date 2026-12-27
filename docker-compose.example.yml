@@ -19,6 +19,15 @@ services:
       # Optional: match your NAS host user/group IDs for bind-mounted /config and /data
       - PUID=1000
       - PGID=1000
+      # OpenVINO accelerator preference for RTMDet-Ins-960: AUTO (NPU > GPU > CPU), NPU, GPU, or CPU
+      - KOMAPRESS_DEVICE=AUTO
+    # Optional: pass through Intel AI Boost NPU and/or Intel iGPU for OpenVINO hardware acceleration
+    # devices:
+    #   - /dev/accel:/dev/accel
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - "render"
+    #   - "video"
     env_file:
       - .env
     volumes:

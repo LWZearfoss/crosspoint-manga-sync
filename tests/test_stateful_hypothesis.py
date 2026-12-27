@@ -208,8 +208,10 @@ class _SyncProgressStateMachine(RuleBasedStateMachine):
             self.tracker.stage_volume(
                 bid, v.rel_path, v.signature, VolumeSnapshot(v.signature, v.page_count, tuple(v.chapters))
             )
-        committed = self.tracker.maybe_commit_on_sentinel(bid, files[-1], self.state)
-        assert committed == len(pending)
+        sentinel = files[-1]
+        vol_rel = sentinel[:-len(".meta.json")] if sentinel.endswith(".meta.json") else sentinel
+        status, _ = self.tracker.serve_or_commit_bundle_sidecar(bid, sentinel, vol_rel, self.state, is_head=False)
+        assert status == "ok"
 
     @rule()
     def ack_all_pending_resets(self) -> None:
