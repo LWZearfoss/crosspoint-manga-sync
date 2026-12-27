@@ -69,6 +69,12 @@ def _resolve_device_geometry(
     if ("x4 pro" in dn or "x4-pro" in dn or "x4 classic" in dn) and (w, h) == (480, 800):
         p = get_device_preset("xteink-x4-pro")
         return w, h, p.bezel_insets, p.footer_corner_pad
+    if ("xteink x4" in dn or "xteink-x4" in dn) and (w, h) == (480, 800):
+        p = get_device_preset("xteink-x4")
+        return w, h, p.bezel_insets, p.footer_corner_pad
+    if ("xteink x3" in dn or "xteink-x3" in dn) and (w, h) == (528, 792):
+        p = get_device_preset("xteink-x3")
+        return w, h, p.bezel_insets, p.footer_corner_pad
     return w, h, (0, 0, 0, 0), 0
 
 

@@ -175,13 +175,13 @@ def test_crosspoint_catalog_glyph_hygiene_and_download_size_context(tmp_path: Pa
 
 
 def test_hardware_bezel_insets_auto_resolution_and_env_overrides():
-    """Settings.from_env auto-resolves EEGO A4 / X4 Pro hardware bezel insets and honors explicit overrides."""
+    """Settings.from_env auto-resolves FreeInk hardware bezel insets and honors explicit overrides."""
     s_a4 = Settings.from_env({"DEVICE_NAME": "EEGO A4", "XTC_WIDTH": "552", "XTC_HEIGHT": "768"})
-    assert s_a4.xtc_bezel_insets == (26, 12, 18, 12)
-    assert s_a4.xtc_footer_corner_pad == 32
+    assert s_a4.xtc_bezel_insets == (24, 8, 16, 8)
+    assert s_a4.xtc_footer_corner_pad == 40
     enc_a4 = s_a4.to_encoder_config()
-    assert enc_a4.bezel_insets == (26, 12, 18, 12)
-    assert enc_a4.footer_corner_pad == 32
+    assert enc_a4.bezel_insets == (24, 8, 16, 8)
+    assert enc_a4.footer_corner_pad == 40
 
     # Explicit zero override disables bezel insets & footer corner pad even on EEGO A4
     s_off = Settings.from_env(
@@ -190,15 +190,17 @@ def test_hardware_bezel_insets_auto_resolution_and_env_overrides():
     assert s_off.xtc_bezel_insets == (0, 0, 0, 0)
     assert s_off.xtc_footer_corner_pad == 0
 
-    # Standard Xteink X4 keeps zero bezel insets; Xteink X4 Pro auto-resolves recessed bezel insets
+    # Xteink X4 & X4 Pro auto-resolve exact FreeInk SDK hardware insets
     s_x4 = Settings.from_env({"DEVICE_NAME": "Xteink X4", "XTC_WIDTH": "480", "XTC_HEIGHT": "800"})
-    assert s_x4.xtc_bezel_insets == (0, 0, 0, 0)
+    assert s_x4.xtc_bezel_insets == (9, 3, 3, 3)
     s_x4p = Settings.from_env({"DEVICE_NAME": "Xteink X4 Pro", "XTC_WIDTH": "480", "XTC_HEIGHT": "800"})
-    assert s_x4p.xtc_bezel_insets == (10, 8, 4, 8)
+    assert s_x4p.xtc_bezel_insets == (9, 7, 3, 7)
     # XTC_DEVICE_PRESET alone inherits both native screen dimensions AND bezel insets
     s_preset_only = Settings.from_env({"XTC_DEVICE_PRESET": "xteink-x4-pro"})
     assert (s_preset_only.xtc_width, s_preset_only.xtc_height) == (480, 800)
-    assert s_preset_only.xtc_bezel_insets == (10, 8, 4, 8)
+    assert s_preset_only.xtc_bezel_insets == (9, 7, 3, 7)
+    s_onepage = Settings.from_env({"XTC_DEVICE_PRESET": "onepage"})
+    assert s_onepage.xtc_bezel_insets == (0, 0, 0, 0)
 
     # Invalid bezel/corner/preset env vars MUST fail fast with ValueError at startup
     import pytest
